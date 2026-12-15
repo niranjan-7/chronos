@@ -1,5 +1,7 @@
 # Chronos ⏱️
 
+[![CI](https://github.com/niranjan-7/chronos/actions/workflows/ci.yml/badge.svg)](https://github.com/niranjan-7/chronos/actions/workflows/ci.yml)
+
 > **Production-Grade, Multi-Tenant, Event-Driven Routing and SLA Orchestration Engine**  
 > Built with NestJS (TypeScript, Strict Mode), Next.js 15 (App Router, React 19, Tailwind CSS), PostgreSQL 16, Prisma ORM, Redis (BullMQ & Lua Scripts), Socket.io, Luxon, and Docker.
 
