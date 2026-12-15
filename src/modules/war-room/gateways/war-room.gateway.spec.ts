@@ -8,6 +8,8 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
   let gateway: WarRoomGateway;
   const mockJwtSecret = 'unit-test-secret-that-is-at-least-32-chars-long';
   let auth: AuthService;
+  // what the database says about the connecting user (the gateway trusts this, not the token)
+  let dbUser: { isActive: boolean; tokenVersion: number; role: string } | null = null;
   const tenantId = '11111111-1111-1111-1111-111111111111';
   const userId = 'user-agent-99';
 
@@ -16,11 +18,12 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
 
   beforeEach(async () => {
     jest.useFakeTimers();
+    dbUser = { isActive: true, tokenVersion: 0, role: 'AGENT' };
 
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         WarRoomGateway,
-        { provide: AuthService, useFactory: () => { const a = new AuthService({ get: (k: string) => (k === 'JWT_SECRET' ? mockJwtSecret : undefined) } as any, {} as any); a.onModuleInit(); return a; } },
+        { provide: AuthService, useFactory: () => { const a = new AuthService({ get: (k: string) => (k === 'JWT_SECRET' ? mockJwtSecret : undefined) } as any, { user: { findFirst: jest.fn(async () => dbUser) } } as any); a.onModuleInit(); return a; } },
         {
           provide: ConfigService,
           useValue: {
@@ -63,11 +66,11 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
   });
 
   describe('Multi-Tenant Handshake Authentication & Room Isolation', () => {
-    it('should authenticate client with valid JWT in handshake.auth.token and join tenant & agent rooms', () => {
+    it('should authenticate client with valid JWT in handshake.auth.token and join tenant & agent rooms', async () => {
       const token = auth.sign({ tenantId, userId, role: 'AGENT' }).token;
       mockSocket.handshake.auth.token = token;
 
-      gateway.handleConnection(mockSocket);
+      await gateway.handleConnection(mockSocket);
 
       expect(mockSocket.join).toHaveBeenCalledWith(`tenant:${tenantId}:war-room`);
       expect(mockSocket.join).toHaveBeenCalledWith(`tenant:${tenantId}:agent:${userId}`);
@@ -85,11 +88,12 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
       expect(mockSocket.disconnect).not.toHaveBeenCalled();
     });
 
-    it('should authenticate client when token is in authorization header', () => {
+    it('should authenticate client when token is in authorization header', async () => {
+      dbUser = { isActive: true, tokenVersion: 0, role: 'DISPATCHER' };
       const token = auth.sign({ tenantId, userId, role: 'DISPATCHER' }).token;
       mockSocket.handshake.headers['authorization'] = `Bearer ${token}`;
 
-      gateway.handleConnection(mockSocket);
+      await gateway.handleConnection(mockSocket);
 
       expect(mockSocket.join).toHaveBeenCalledWith(`tenant:${tenantId}:war-room`);
       expect(mockSocket.join).toHaveBeenCalledWith(`tenant:${tenantId}:agent:${userId}`);
@@ -97,18 +101,18 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
       expect(mockSocket.disconnect).not.toHaveBeenCalled();
     });
 
-    it('should reject a token supplied only via query params (leaks into logs)', () => {
+    it('should reject a token supplied only via query params (leaks into logs)', async () => {
       const token = auth.sign({ tenantId, userId, role: 'ADMIN' }).token;
       mockSocket.handshake.query.token = token;
 
-      gateway.handleConnection(mockSocket);
+      await gateway.handleConnection(mockSocket);
 
       expect(mockSocket.disconnect).toHaveBeenCalledWith(true);
       expect(mockSocket.join).not.toHaveBeenCalled();
     });
 
-    it('should reject and disconnect client if token is missing', () => {
-      gateway.handleConnection(mockSocket);
+    it('should reject and disconnect client if token is missing', async () => {
+      await gateway.handleConnection(mockSocket);
 
       expect(mockSocket.emit).toHaveBeenCalledWith(
         'error',
@@ -120,10 +124,10 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
       expect(mockSocket.join).not.toHaveBeenCalled();
     });
 
-    it('should reject and disconnect client if token is invalid or expired', () => {
+    it('should reject and disconnect client if token is invalid or expired', async () => {
       mockSocket.handshake.auth.token = 'invalid.jwt.token';
 
-      gateway.handleConnection(mockSocket);
+      await gateway.handleConnection(mockSocket);
 
       expect(mockSocket.emit).toHaveBeenCalledWith(
         'error',
@@ -135,11 +139,40 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
       expect(mockSocket.join).not.toHaveBeenCalled();
     });
 
-    it('should reject token that lacks tenantId claim', () => {
+    it('should reject a validly signed token whose user was deactivated', async () => {
+      dbUser = { isActive: false, tokenVersion: 0, role: 'AGENT' };
+      mockSocket.handshake.auth.token = auth.sign({ tenantId, userId, role: 'AGENT' }).token;
+
+      await gateway.handleConnection(mockSocket);
+
+      expect(mockSocket.disconnect).toHaveBeenCalledWith(true);
+      expect(mockSocket.join).not.toHaveBeenCalled();
+    });
+
+    it('should reject a token issued before the last password change (token version mismatch)', async () => {
+      dbUser = { isActive: true, tokenVersion: 3, role: 'AGENT' };
+      mockSocket.handshake.auth.token = auth.sign({ tenantId, userId, role: 'AGENT', tokenVersion: 2 }).token;
+
+      await gateway.handleConnection(mockSocket);
+
+      expect(mockSocket.disconnect).toHaveBeenCalledWith(true);
+      expect(mockSocket.join).not.toHaveBeenCalled();
+    });
+
+    it('should reject a token whose user no longer exists', async () => {
+      dbUser = null;
+      mockSocket.handshake.auth.token = auth.sign({ tenantId, userId, role: 'AGENT' }).token;
+
+      await gateway.handleConnection(mockSocket);
+
+      expect(mockSocket.disconnect).toHaveBeenCalledWith(true);
+    });
+
+    it('should reject token that lacks tenantId claim', async () => {
       const token = jwt.sign({ sub: userId }, mockJwtSecret, { issuer: 'chronos', audience: 'chronos-api' });
       mockSocket.handshake.auth.token = token;
 
-      gateway.handleConnection(mockSocket);
+      await gateway.handleConnection(mockSocket);
 
       expect(mockSocket.disconnect).toHaveBeenCalledWith(true);
     });

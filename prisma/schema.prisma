@@ -100,6 +100,10 @@ model User {
   role      UserRole    @default(AGENT)
   status    AgentStatus @default(OFFLINE)
   passwordHash String?  @map("password_hash") @db.VarChar(255)
+  /// Deactivated users cannot sign in and their existing tokens are rejected.
+  isActive     Boolean  @default(true) @map("is_active")
+  /// Bumped on deactivation / password change / reset; tokens carry it (`tv`) and must match.
+  tokenVersion Int      @default(0) @map("token_version")
   skills               String[]         @default([])
   maxConcurrentTickets Int              @default(5) @map("max_concurrent_tickets")
   metadata             Json             @default("{}")

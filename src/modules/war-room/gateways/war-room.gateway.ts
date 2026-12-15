@@ -38,7 +38,7 @@ export class WarRoomGateway implements OnGatewayConnection, OnGatewayDisconnect 
    * Extracts tenantId, userId, and role, attaches them to client.data,
    * and automatically joins client to isolated tenant and agent rooms.
    */
-  handleConnection(client: Socket): void {
+  async handleConnection(client: Socket): Promise<void> {
     const rawToken =
       (client.handshake.auth?.token as string | undefined) ||
       (client.handshake.headers['authorization'] as string | undefined)?.replace(/^Bearer\s+/i, '');
@@ -55,9 +55,13 @@ export class WarRoomGateway implements OnGatewayConnection, OnGatewayDisconnect 
       if (!claims) {
         throw new Error('invalid or expired token');
       }
+      const session = await this.auth.authenticate(claims);
+      if (!session) {
+        throw new Error('user is inactive or token revoked');
+      }
       const { tenantId, userId } = claims;
       const decoded = claims.raw;
-      const role = claims.roles[0] || 'AGENT';
+      const role = session.roles[0] || 'AGENT';
 
       const authData: WarRoomAuthData = {
         tenantId,

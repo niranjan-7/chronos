@@ -248,6 +248,42 @@ describe('Application under Row-Level Security', () => {
       if (sweep) expect(sweep.checked).toBeGreaterThanOrEqual(2);
     });
 
+    it('user management works as the restricted role (create, revoke, last-admin lock)', async () => {
+      const admin = await tokenFor(tenantA, adminA);
+      const created = await call('/users', {
+        method: 'POST',
+        token: admin,
+        body: { email: `second-admin-${run}@a.test`, name: 'Second Admin', role: 'TENANT_ADMIN', password: 'second-admin-pass-1' },
+      });
+      expect(created.status).toBe(201);
+      const secondId = ((await created.json()) as { id: string }).id;
+
+      // tenant B cannot see or manage tenant A's users
+      const b = await tokenFor(tenantB, adminB);
+      expect((await call(`/users/${secondId}`, { token: b })).status).toBe(404);
+      const listB = (await (await call('/users', { token: b })).json()) as { items: { tenantId: string }[] };
+      expect(listB.items.every((u) => u.tenantId === tenantB)).toBe(true);
+
+      // the new admin signs in, then is deactivated: the live token dies immediately
+      const login2 = await call('/auth/login', {
+        method: 'POST',
+        body: { tenantSlug: `rlsapp-a-${run}`, email: `second-admin-${run}@a.test`, password: 'second-admin-pass-1' },
+      });
+      expect(login2.status).toBe(200);
+      const secondToken = ((await login2.json()) as { accessToken: string }).accessToken;
+      expect((await call('/users/me', { token: secondToken })).status).toBe(200);
+      // adminA is not the last admin while the second exists, so this exercises the locking query under RLS
+      expect((await call(`/users/${secondId}/deactivate`, { method: 'POST', token: admin })).status).toBe(200);
+      expect((await call('/users/me', { token: secondToken })).status).toBe(401);
+
+      // a platform operator cannot remove the now-last admin either
+      const sysId = uuidv4();
+      await owner.user.create({ data: { id: sysId, tenantId: tenantA, email: `sys2-${run}@a.test`, name: 'Sys2', role: 'SYSTEM' } });
+      const sys = await tokenFor(tenantA, sysId);
+      expect((await call(`/users/${adminA}/deactivate`, { method: 'POST', token: sys })).status).toBe(409);
+      await owner.user.delete({ where: { id: sysId } });
+    });
+
     it('platform tenant provisioning requires SYSTEM and works across tenants', async () => {
       const sysUser = uuidv4();
       await owner.user.create({

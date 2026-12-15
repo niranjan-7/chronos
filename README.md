@@ -415,6 +415,33 @@ This creates the `platform` tenant and a `SYSTEM` user in it. Then:
 Only `SYSTEM` users can create or list tenants. `admin:create` never promotes an existing non-`SYSTEM` user, and
 passwords are stored as salted scrypt hashes and are never returned by the API.
 
+### User management
+
+Tenant administrators manage their own users; every endpoint is tenant-scoped (and RLS-enforced when enabled).
+
+| Method | Endpoint | Who | Notes |
+|---|---|---|---|
+| `GET` | `/users?role=&status=&active=&q=&skip=&take=` | supervisor, admin | `take` max 100; `q` matches name/email |
+| `GET` | `/users/me` | anyone | own profile |
+| `GET` | `/users/:id` | self, supervisor, admin | |
+| `POST` | `/users` | admin | `{email,name,role,password,maxConcurrentTickets?}`; role is `AGENT`, `SUPERVISOR` or `TENANT_ADMIN` |
+| `PATCH` | `/users/:id` | admin | `name`, `role`, `maxConcurrentTickets`; cannot change your own role |
+| `POST` | `/users/:id/deactivate` / `activate` | admin | deactivation ends all of the user's sessions at once |
+| `POST` | `/users/:id/reset-password` | admin | generates a one-time temporary password unless `newPassword` is given |
+| `POST` | `/users/me/password` | anyone | `{currentPassword,newPassword}`; other sessions end, a fresh token is returned |
+
+**Revocation.** A signed token is not enough: on every request the guard confirms the user still exists in the
+token's tenant, is active, and that the token's `tv` version equals the user's current `tokenVersion`. Deactivating a
+user, resetting or changing a password bumps that version, so previously issued tokens stop working immediately
+(WebSocket connections are checked the same way). Roles are read from the database, so role changes apply on the
+next request. A short in-process cache (`AUTH_SESSION_CACHE_MS`, default 5000, 0 disables) keeps this cheap; the
+replica that made a change is invalidated at once, other replicas within the cache window.
+
+**Safety rails.** You cannot deactivate yourself or change your own role; the last active `TENANT_ADMIN` cannot be
+removed or demoted (checked under row locks, so two admins cannot remove each other concurrently); platform
+(`SYSTEM`) users are not manageable here; passwords need 12+ characters and are never returned. Deactivated agents
+are taken out of routing; tickets already assigned to them stay assigned until a supervisor reassigns them.
+
 ### Row-Level Security (database-enforced tenant isolation)
 
 Application code already filters by `tenant_id`, but a single forgotten filter would leak data. With RLS, Postgres

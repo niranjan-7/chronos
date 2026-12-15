@@ -182,6 +182,7 @@ describe('Analytics & CQRS Module (Phase 4 Unit Tests)', () => {
 
     beforeEach(() => {
       const authMock = {
+        authenticate: jest.fn(async () => ({ roles: ['AGENT'] })),
         verify: jest.fn((t: string) =>
           t === 'valid' ? { userId: 'u1', tenantId: 'a03a3200-b6ed-4314-b1d5-a24099a62f9a', roles: [], raw: {} } : null,
         ),
@@ -208,19 +209,19 @@ describe('Analytics & CQRS Module (Phase 4 Unit Tests)', () => {
       };
     });
 
-    it('should reject connection when token is missing', () => {
-      gateway.handleConnection(mockClient);
+    it('should reject connection when token is missing', async () => {
+      await gateway.handleConnection(mockClient);
 
       expect(mockClient.emit).toHaveBeenCalledWith('error', expect.any(Object));
       expect(mockClient.disconnect).toHaveBeenCalledWith(true);
       expect(mockClient.join).not.toHaveBeenCalled();
     });
 
-    it('should authenticate client and join the token tenant room (header ignored)', () => {
+    it('should authenticate client and join the token tenant room (header ignored)', async () => {
       mockClient.handshake.headers['x-tenant-id'] = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
       mockClient.handshake.auth = { token: 'valid' };
 
-      gateway.handleConnection(mockClient);
+      await gateway.handleConnection(mockClient);
 
       expect(mockClient.join).toHaveBeenCalledWith(
         'tenant:a03a3200-b6ed-4314-b1d5-a24099a62f9a',

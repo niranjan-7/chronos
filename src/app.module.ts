@@ -17,6 +17,7 @@ import { WarRoomModule } from './modules/war-room/war-room.module';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { AuthModule } from './modules/auth/auth.module';
+import { UsersModule } from './modules/users/users.module';
 import { AppController } from './app.controller';
 import { REQUEST_ID_HEADER } from './common/constants/context.constants';
 
@@ -63,6 +64,7 @@ import { REQUEST_ID_HEADER } from './common/constants/context.constants';
     CommonModule,
     ScheduleModule.forRoot(),
     TenantsModule,
+    UsersModule,
     TicketsModule,
     SlaModule,
     RoutingModule,

@@ -28,11 +28,13 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
    * Authenticates connecting clients via a verified JWT (handshake.auth.token or Authorization header).
    * The tenant room is derived from the token only; client-supplied tenant ids are ignored.
    */
-  handleConnection(client: Socket): void {
+  async handleConnection(client: Socket): Promise<void> {
     const rawToken =
       (client.handshake.auth?.token as string | undefined) ||
       (client.handshake.headers['authorization'] as string | undefined)?.replace(/^Bearer\s+/i, '');
-    const claims = rawToken ? this.auth.verify(rawToken) : null;
+    const verified = rawToken ? this.auth.verify(rawToken) : null;
+    // also reject deactivated users and revoked tokens, not just forged ones
+    const claims = verified && (await this.auth.authenticate(verified)) ? verified : null;
 
     if (!claims) {
       this.logger.warn(`Unauthorized WebSocket connection rejected: Socket ${client.id}`);

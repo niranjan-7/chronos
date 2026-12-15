@@ -49,7 +49,7 @@ export class TenantContextGuard implements CanActivate {
     private readonly auth: AuthService,
   ) {}
 
-  canActivate(context: ExecutionContext): boolean {
+  async canActivate(context: ExecutionContext): Promise<boolean> {
     const isPublic = this.reflector.getAllAndOverride<boolean>(IS_PUBLIC_KEY, [
       context.getHandler(),
       context.getClass(),
@@ -95,7 +95,15 @@ export class TenantContextGuard implements CanActivate {
       throw new TenantAccessDeniedException();
     }
 
-    this.bindContext(claims.tenantId, claims.userId, claims.roles, claims.raw, request);
+    // The signature only proves we issued the token. Confirm the user still exists, is active and the token
+    // has not been revoked (deactivation / password change bump the user's token version). Roles come from
+    // the database so role changes apply immediately.
+    const session = await this.auth.authenticate(claims);
+    if (!session) {
+      throw new UnauthorizedException('Session is no longer valid. Please sign in again.');
+    }
+
+    this.bindContext(claims.tenantId, claims.userId, session.roles, claims.raw, request);
     return true;
   }
 
