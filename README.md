@@ -367,8 +367,19 @@ REDIS_HOST=localhost
 REDIS_PORT=6379
 REDIS_PASSWORD=redis_secret
 PORT=3000
-JWT_SECRET=chronos-super-secret-jwt-key-32-chars-min!
+JWT_SECRET=<generate: node -e "console.log(require('crypto').randomBytes(48).toString('hex'))">
+AUTH_DEV_LOGIN=true            # dev-only passwordless /auth/dev-token used by the UI persona switcher
+SEED_USER_PASSWORD=chronos-dev-password
+CORS_ORIGINS=http://localhost:3001
+ENABLE_CHAOS_ENDPOINTS=true    # never in production
 ```
+
+> **Auth model:** every non-public route requires a server-signed HS256 JWT (`iss=chronos`, `aud=chronos-api`).
+> Tenant and user identity come only from the verified token; `x-tenant-id` is informational and a mismatch is a 403.
+> Roles (`TENANT_ADMIN`, `SUPERVISOR`, `AGENT`, `SYSTEM`) gate admin, webhook, calendar and tenant-platform routes.
+> Agents can only claim/transition as themselves; supervisors/admins may act on behalf of agents in their tenant.
+> Obtain tokens with `POST /auth/login` (`tenantSlug`, `email`, `password`). The API refuses to start with a missing,
+> short, or publicly-known `JWT_SECRET` in production.
 
 ### 4. Apply Database Migrations & Generate Prisma Client
 ```bash

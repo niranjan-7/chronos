@@ -8,14 +8,12 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-
-const UUID_V4_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+import { AuthService } from '../../auth/auth.service';
 
 @WebSocketGateway({
   namespace: '/events',
   cors: {
-    origin: '*',
+    origin: (process.env.CORS_ORIGINS || 'http://localhost:3001').split(',').map((o) => o.trim()),
   },
 })
 export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
@@ -24,27 +22,28 @@ export class EventsGateway implements OnGatewayConnection, OnGatewayDisconnect {
   @WebSocketServer()
   server!: Server;
 
+  constructor(private readonly auth: AuthService) {}
+
   /**
-   * Authenticates connecting WebSocket clients via tenantId header, auth payload, or query.
-   * Auto-joins the socket to its tenant-scoped channel ('tenant:{tenantId}').
+   * Authenticates connecting clients via a verified JWT (handshake.auth.token or Authorization header).
+   * The tenant room is derived from the token only; client-supplied tenant ids are ignored.
    */
   handleConnection(client: Socket): void {
-    const rawTenantId =
-      client.handshake.headers['x-tenant-id'] ||
-      (client.handshake.auth?.tenantId as string | undefined) ||
-      (client.handshake.query?.tenantId as string | undefined);
+    const rawToken =
+      (client.handshake.auth?.token as string | undefined) ||
+      (client.handshake.headers['authorization'] as string | undefined)?.replace(/^Bearer\s+/i, '');
+    const claims = rawToken ? this.auth.verify(rawToken) : null;
 
-    const tenantId = Array.isArray(rawTenantId) ? rawTenantId[0] : rawTenantId;
-
-    if (!tenantId || !UUID_V4_REGEX.test(tenantId)) {
+    if (!claims) {
       this.logger.warn(`Unauthorized WebSocket connection rejected: Socket ${client.id}`);
-      client.emit('error', { message: 'Missing or invalid x-tenant-id for WebSocket connection' });
+      client.emit('error', { message: 'Authentication required: valid JWT in handshake.auth.token' });
       client.disconnect(true);
       return;
     }
 
-    client.data.tenantId = tenantId;
-    const room = `tenant:${tenantId}`;
+    client.data.tenantId = claims.tenantId;
+    client.data.userId = claims.userId;
+    const room = `tenant:${claims.tenantId}`;
     client.join(room);
 
     this.logger.log(`WebSocket client ${client.id} joined channel ${room}`);

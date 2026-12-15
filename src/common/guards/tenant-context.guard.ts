@@ -3,11 +3,11 @@ import {
   ExecutionContext,
   Injectable,
   Logger,
+  UnauthorizedException,
 } from '@nestjs/common';
 import { Reflector } from '@nestjs/core';
-import { ConfigService } from '@nestjs/config';
 import { ClsService } from 'nestjs-cls';
-import * as jwt from 'jsonwebtoken';
+import { AuthService } from '../../modules/auth/auth.service';
 import { AppClsStore } from '../context/app-cls.store';
 import {
   AUTHORIZATION_HEADER,
@@ -19,13 +19,11 @@ import {
   CLS_USER_ROLES,
   IS_PUBLIC_KEY,
   REQUEST_ID_HEADER,
-  SKIP_TENANT_CHECK_KEY,
   TENANT_HEADER,
 } from '../constants/context.constants';
 import {
   InvalidTenantIdException,
   TenantAccessDeniedException,
-  TenantContextMissingException,
 } from '../exceptions/tenant-context.exception';
 
 const UUID_V4_REGEX =
@@ -48,7 +46,7 @@ export class TenantContextGuard implements CanActivate {
   constructor(
     private readonly reflector: Reflector,
     private readonly cls: ClsService<AppClsStore>,
-    private readonly configService: ConfigService,
+    private readonly auth: AuthService,
   ) {}
 
   canActivate(context: ExecutionContext): boolean {
@@ -56,11 +54,6 @@ export class TenantContextGuard implements CanActivate {
       context.getHandler(),
       context.getClass(),
     ]);
-
-    const skipTenantCheck = this.reflector.getAllAndOverride<boolean>(
-      SKIP_TENANT_CHECK_KEY,
-      [context.getHandler(), context.getClass()],
-    );
 
     const request = context.switchToHttp().getRequest();
     const requestId =
@@ -72,67 +65,37 @@ export class TenantContextGuard implements CanActivate {
       this.cls.set(CLS_REQUEST_ID, requestId);
     }
 
-    // 1. Process JWT token if present
-    const authHeader = request.headers[AUTHORIZATION_HEADER] as string | undefined;
-    let jwtTenantId: string | undefined;
-    let jwtUserId: string | undefined;
-    let jwtRoles: string[] = [];
-    let jwtClaims: Record<string, unknown> | undefined;
-
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.substring(7).trim();
-      const decoded = this.extractAndVerifyJwt(token);
-      if (decoded) {
-        jwtTenantId = (decoded.tenantId || decoded.tenant_id) as string | undefined;
-        jwtUserId = (decoded.userId || decoded.sub) as string | undefined;
-        if (decoded.roles && Array.isArray(decoded.roles)) {
-          jwtRoles = decoded.roles as string[];
-        } else if (decoded.role && typeof decoded.role === 'string') {
-          jwtRoles = [decoded.role];
-        }
-        jwtClaims = decoded;
-      }
+    if (isPublic) {
+      return true;
     }
 
-    // 2. Extract header tenant ID
+    // Authentication is mandatory: tenant identity comes ONLY from a verified token.
+    const authHeader = request.headers[AUTHORIZATION_HEADER] as string | undefined;
+    if (!authHeader || !/^Bearer\s+/i.test(authHeader)) {
+      throw new UnauthorizedException('Missing Bearer access token.');
+    }
+    const claims = this.auth.verify(authHeader.replace(/^Bearer\s+/i, '').trim());
+    if (!claims) {
+      throw new UnauthorizedException('Invalid or expired access token.');
+    }
+
+    if (!UUID_V4_REGEX.test(claims.tenantId)) {
+      throw new InvalidTenantIdException(claims.tenantId);
+    }
+
+    // The x-tenant-id header is informational only; a mismatch is a spoofing attempt.
     const rawHeaderTenantId = request.headers[TENANT_HEADER];
     const headerTenantId = Array.isArray(rawHeaderTenantId)
       ? rawHeaderTenantId[0]
       : rawHeaderTenantId;
-
-    // 3. Prevent cross-tenant spoofing: if both exist, they MUST match
-    if (jwtTenantId && headerTenantId && jwtTenantId !== headerTenantId) {
+    if (headerTenantId && headerTenantId !== claims.tenantId) {
       this.logger.warn(
-        `Cross-tenant access attempt detected! Header: ${headerTenantId}, JWT: ${jwtTenantId}`,
+        `Cross-tenant access attempt detected! Header: ${headerTenantId}, Token: ${claims.tenantId}`,
       );
       throw new TenantAccessDeniedException();
     }
 
-    // Resolved Tenant ID (prefer explicit header, or fallback to JWT claim)
-    const resolvedTenantId = headerTenantId || jwtTenantId;
-
-    // 4. If public or skip tenant check, allow request through even without tenant
-    if (isPublic || skipTenantCheck) {
-      if (resolvedTenantId && UUID_V4_REGEX.test(resolvedTenantId)) {
-        this.bindContext(resolvedTenantId, jwtUserId, jwtRoles, jwtClaims, request);
-      }
-      return true;
-    }
-
-    // 5. Tenant context is mandatory for tenant-scoped endpoints
-    if (!resolvedTenantId) {
-      throw new TenantContextMissingException(
-        `Missing required '${TENANT_HEADER}' header or valid tenant claim in authorization token.`,
-      );
-    }
-
-    if (!UUID_V4_REGEX.test(resolvedTenantId)) {
-      throw new InvalidTenantIdException(resolvedTenantId);
-    }
-
-    // 6. Bind to AsyncLocalStorage and request object
-    this.bindContext(resolvedTenantId, jwtUserId, jwtRoles, jwtClaims, request);
-
+    this.bindContext(claims.tenantId, claims.userId, claims.roles, claims.raw, request);
     return true;
   }
 
@@ -164,20 +127,5 @@ export class TenantContextGuard implements CanActivate {
       tenantId,
       jwtClaims,
     };
-  }
-
-  private extractAndVerifyJwt(token: string): DecodedJwtPayload | null {
-    const jwtSecret = this.configService.get<string>('JWT_SECRET');
-    try {
-      if (jwtSecret) {
-        return jwt.verify(token, jwtSecret) as DecodedJwtPayload;
-      }
-      // If secret not configured yet, decode without verification in dev/permissive mode
-      return jwt.decode(token) as DecodedJwtPayload;
-    } catch (err: unknown) {
-      const errorMessage = err instanceof Error ? err.message : String(err);
-      this.logger.warn(`JWT verification error: ${errorMessage}`);
-      return null;
-    }
   }
 }

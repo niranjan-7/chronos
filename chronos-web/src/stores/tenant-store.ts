@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { DEFAULT_TENANTS, createClientJwt } from '../lib/tokens';
+import { DEFAULT_TENANTS, fetchAccessToken } from '../lib/tokens';
 import { Persona, Tenant, TenantContextState } from '../types/tenant';
 import { updateApiClientContext } from '../lib/api-client';
 
@@ -18,7 +18,7 @@ export const useTenantStore = create<TenantContextState>((set, get) => {
         tenant.personas.find((p) => p.role === currentPersona.role) ||
         tenant.personas[0];
 
-      const token = await createClientJwt(tenant.id, persona.id, persona.role);
+      const token = await fetchAccessToken(tenant.id, persona.id);
       updateApiClientContext(tenant.id, token);
 
       set({
@@ -30,7 +30,7 @@ export const useTenantStore = create<TenantContextState>((set, get) => {
 
     setPersona: async (persona: Persona) => {
       const activeTenant = get().activeTenant;
-      const token = await createClientJwt(activeTenant.id, persona.id, persona.role);
+      const token = await fetchAccessToken(activeTenant.id, persona.id);
       updateApiClientContext(activeTenant.id, token);
 
       set({
@@ -51,7 +51,7 @@ export const useTenantStore = create<TenantContextState>((set, get) => {
 
     switchTenantAndPersona: async (tenant: Tenant, persona?: Persona) => {
       const targetPersona = persona || tenant.personas[0];
-      const token = await createClientJwt(tenant.id, targetPersona.id, targetPersona.role);
+      const token = await fetchAccessToken(tenant.id, targetPersona.id);
       updateApiClientContext(tenant.id, token);
 
       set({

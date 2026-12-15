@@ -1,12 +1,20 @@
-import * as jwt from 'jsonwebtoken';
-import { DEFAULT_TENANTS, createClientJwt, CHRONOS_DEFAULT_JWT_SECRET } from '../chronos-web/src/lib/tokens';
+import { DEFAULT_TENANTS, fetchAccessToken } from '../chronos-web/src/lib/tokens';
 import { apiClient, updateApiClientContext } from '../chronos-web/src/lib/api-client';
 import { useTenantStore } from '../chronos-web/src/stores/tenant-store';
 import { useTelemetryStore } from '../chronos-web/src/stores/telemetry-store';
 import { SlaWarRoomAlert, TicketAssignmentEvent } from '../chronos-web/src/types/telemetry';
 
 describe('Phase 10: Frontend Architecture, Tenant Context Switcher & Telemetry Sync (Integration)', () => {
+  const fetchMock = jest.fn();
+  beforeAll(() => {
+    (global as any).fetch = fetchMock;
+  });
   beforeEach(() => {
+    fetchMock.mockReset();
+    fetchMock.mockImplementation(async (_url: string, init: { body: string }) => {
+      const { tenantId, userId } = JSON.parse(init.body);
+      return { ok: true, status: 200, json: async () => ({ accessToken: `server-issued.${tenantId}.${userId}` }) };
+    });
     useTelemetryStore.setState({
       connectionStatus: 'OFFLINE',
       latencyMs: 0,
@@ -17,21 +25,18 @@ describe('Phase 10: Frontend Architecture, Tenant Context Switcher & Telemetry S
   });
 
   describe('Multi-Tenant Persona & JWT Cryptographic Handshake Helper', () => {
-    it('should generate valid HS256 JWT verifiable by Chronos backend JWT secret', async () => {
-      const tenant = DEFAULT_TENANTS[0]; // Acme Corp
-      const persona = tenant.personas[1]; // Sarah Chen (Agent)
+    it('should obtain a server-issued token and never sign JWTs in the browser', async () => {
+      const tenant = DEFAULT_TENANTS[0];
+      const persona = tenant.personas[1];
 
-      const token = await createClientJwt(tenant.id, persona.id, persona.role);
+      const token = await fetchAccessToken(tenant.id, persona.id);
 
-      expect(token).toBeDefined();
-      expect(typeof token).toBe('string');
-      expect(token.split('.').length).toBe(3);
-
-      // Verify token signature against backend secret
-      const decoded = jwt.verify(token, CHRONOS_DEFAULT_JWT_SECRET) as any;
-      expect(decoded.tenantId).toBe(tenant.id);
-      expect(decoded.sub).toBe(persona.id);
-      expect(decoded.role).toBe(persona.role);
+      expect(token).toBe(`server-issued.${tenant.id}.${persona.id}`);
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining('/auth/dev-token'),
+        expect.objectContaining({ method: 'POST' }),
+      );
+      expect((require('../chronos-web/src/lib/tokens') as Record<string, unknown>).createClientJwt).toBeUndefined();
     });
 
     it('should include all 3 corporate tenants (Acme, Stark, Globex) with personas', () => {
@@ -82,8 +87,7 @@ describe('Phase 10: Frontend Architecture, Tenant Context Switcher & Telemetry S
       expect(updated.activeTenant.name).toBe('Stark Industries');
       expect(updated.token).toBeDefined();
 
-      const decoded = jwt.verify(updated.token, CHRONOS_DEFAULT_JWT_SECRET) as any;
-      expect(decoded.tenantId).toBe(starkTenant.id);
+      expect(updated.token).toContain(starkTenant.id);
     });
 
     it('should switch persona within tenant and preserve active tenant boundary', async () => {

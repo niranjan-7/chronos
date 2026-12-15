@@ -1,9 +1,7 @@
 import { DEFAULT_TENANTS } from '../chronos-web/src/lib/tokens';
-import * as jwt from 'jsonwebtoken';
 
 const API_BASE = 'http://localhost:3000';
 const WEB_BASE = 'http://localhost:3001';
-const JWT_SECRET = 'chronos-super-secret-jwt-key-32-chars-min!';
 
 interface TestResult {
   suite: string;
@@ -27,19 +25,15 @@ function recordFail(suite: string, testCase: string, error: unknown) {
   console.log(`  ❌ [FAIL] ${testCase} -> ${msg}`);
 }
 
-function makeToken(tenantId: string, userId: string, role: string): string {
-  return jwt.sign(
-    {
-      sub: userId,
-      userId,
-      tenantId,
-      tenant_id: tenantId,
-      role,
-      roles: [role],
-    },
-    JWT_SECRET,
-    { expiresIn: '7d' },
-  );
+/** Tokens are issued by the API (requires AUTH_DEV_LOGIN=true, non-production). */
+async function makeToken(tenantId: string, userId: string): Promise<string> {
+  const res = await fetch(`${API_BASE}/auth/dev-token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tenantId, userId }),
+  });
+  if (!res.ok) throw new Error(`dev-token failed for ${userId}: HTTP ${res.status}`);
+  return ((await res.json()) as { accessToken: string }).accessToken;
 }
 
 async function runAllTests() {
@@ -85,7 +79,7 @@ async function runAllTests() {
       const start = Date.now();
       const testName = `${tenant.name} -> ${persona.name} (${persona.role})`;
       try {
-        const token = makeToken(tenant.id, persona.id, persona.role);
+        const token = await makeToken(tenant.id, persona.id);
         const headers = {
           'x-tenant-id': tenant.id,
           'Authorization': `Bearer ${token}`,
@@ -115,7 +109,7 @@ async function runAllTests() {
   const acmeTenant = DEFAULT_TENANTS[0];
   const starkTenant = DEFAULT_TENANTS[1];
   const acmePersona = acmeTenant.personas[0];
-  const crossToken = makeToken(acmeTenant.id, acmePersona.id, acmePersona.role);
+  const crossToken = await makeToken(acmeTenant.id, acmePersona.id);
   try {
     const res = await fetch(`${API_BASE}/tickets`, {
       headers: {
@@ -136,7 +130,12 @@ async function runAllTests() {
   // SUITE 3: War-Room Live CQRS Dashboard & Query Filtering Matrix
   // ==========================================================================
   console.log('\n📊 SUITE 3: War-Room Live CQRS Metrics & SLA Urgency Matrix');
-  const acmeHeaders: Record<string, string> = { 'x-tenant-id': acmeTenant.id, 'Content-Type': 'application/json' };
+  const acmeAdminToken = await makeToken(acmeTenant.id, acmeTenant.personas[0].id);
+  const acmeHeaders: Record<string, string> = {
+    'x-tenant-id': acmeTenant.id,
+    Authorization: `Bearer ${acmeAdminToken}`,
+    'Content-Type': 'application/json',
+  };
 
   // Sub-50ms CQRS Dashboard check
   const dashStart = Date.now();

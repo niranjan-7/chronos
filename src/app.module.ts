@@ -14,6 +14,9 @@ import { AnalyticsModule } from './modules/analytics/analytics.module';
 import { OutboxModule } from './modules/outbox/outbox.module';
 import { WebhooksModule } from './modules/webhooks/webhooks.module';
 import { WarRoomModule } from './modules/war-room/war-room.module';
+import { APP_GUARD } from '@nestjs/core';
+import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
+import { AuthModule } from './modules/auth/auth.module';
 import { AppController } from './app.controller';
 import { REQUEST_ID_HEADER } from './common/constants/context.constants';
 
@@ -55,6 +58,8 @@ import { REQUEST_ID_HEADER } from './common/constants/context.constants';
       }),
       inject: [ConfigService],
     }),
+    ThrottlerModule.forRoot([{ name: 'default', ttl: 60_000, limit: 1000 }]),
+    AuthModule,
     CommonModule,
     ScheduleModule.forRoot(),
     TenantsModule,
@@ -67,5 +72,6 @@ import { REQUEST_ID_HEADER } from './common/constants/context.constants';
     WarRoomModule,
   ],
   controllers: [AppController],
+  providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],
 })
 export class AppModule {}

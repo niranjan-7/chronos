@@ -1,5 +1,5 @@
 import { Logger } from '@nestjs/common';
-import { ConfigService } from '@nestjs/config';
+import { AuthService } from '../../auth/auth.service';
 import {
   OnGatewayConnection,
   OnGatewayDisconnect,
@@ -7,7 +7,6 @@ import {
   WebSocketServer,
 } from '@nestjs/websockets';
 import { Server, Socket } from 'socket.io';
-import * as jwt from 'jsonwebtoken';
 import {
   AgentAssignmentPayload,
   SlaWarRoomAlert,
@@ -18,12 +17,11 @@ import {
 @WebSocketGateway({
   namespace: '/war-room',
   cors: {
-    origin: '*',
+    origin: (process.env.CORS_ORIGINS || 'http://localhost:3001').split(',').map((o) => o.trim()),
   },
 })
 export class WarRoomGateway implements OnGatewayConnection, OnGatewayDisconnect {
   private readonly logger = new Logger(WarRoomGateway.name);
-  private readonly jwtSecret: string;
 
   // Debouncing / Throttling state per tenant (250ms rate-limit)
   private readonly pendingDeltas = new Map<string, WarRoomMetricsDelta>();
@@ -33,11 +31,7 @@ export class WarRoomGateway implements OnGatewayConnection, OnGatewayDisconnect 
   @WebSocketServer()
   server!: Server;
 
-  constructor(private readonly config: ConfigService) {
-    this.jwtSecret =
-      this.config.get<string>('JWT_SECRET') ||
-      'chronos-super-secret-jwt-key-32-chars-min!';
-  }
+  constructor(private readonly auth: AuthService) {}
 
   /**
    * Authenticates connecting WebSocket clients using JWT from handshake.auth.token.
@@ -47,8 +41,7 @@ export class WarRoomGateway implements OnGatewayConnection, OnGatewayDisconnect 
   handleConnection(client: Socket): void {
     const rawToken =
       (client.handshake.auth?.token as string | undefined) ||
-      (client.handshake.headers['authorization'] as string | undefined)?.replace(/^Bearer\s+/i, '') ||
-      (client.handshake.query?.token as string | undefined);
+      (client.handshake.headers['authorization'] as string | undefined)?.replace(/^Bearer\s+/i, '');
 
     if (!rawToken) {
       this.logger.warn(`[WarRoomGateway] Rejected unauthenticated connection: Socket ${client.id}`);
@@ -58,14 +51,13 @@ export class WarRoomGateway implements OnGatewayConnection, OnGatewayDisconnect 
     }
 
     try {
-      const decoded = jwt.verify(rawToken, this.jwtSecret) as any;
-      const tenantId = decoded.tenantId || decoded.tenant_id;
-      const userId = decoded.sub || decoded.userId;
-      const role = decoded.role || (decoded.roles && decoded.roles[0]) || 'AGENT';
-
-      if (!tenantId || !userId) {
-        throw new Error('JWT token missing tenantId or userId/sub');
+      const claims = this.auth.verify(rawToken);
+      if (!claims) {
+        throw new Error('invalid or expired token');
       }
+      const { tenantId, userId } = claims;
+      const decoded = claims.raw;
+      const role = claims.roles[0] || 'AGENT';
 
       const authData: WarRoomAuthData = {
         tenantId,

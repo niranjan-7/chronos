@@ -1,11 +1,13 @@
 import { Test, TestingModule } from '@nestjs/testing';
 import { ConfigService } from '@nestjs/config';
+import { AuthService } from '../../auth/auth.service';
 import { WarRoomGateway } from './war-room.gateway';
 import * as jwt from 'jsonwebtoken';
 
 describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
   let gateway: WarRoomGateway;
-  const mockJwtSecret = 'chronos-super-secret-jwt-key-32-chars-min!';
+  const mockJwtSecret = 'unit-test-secret-that-is-at-least-32-chars-long';
+  let auth: AuthService;
   const tenantId = '11111111-1111-1111-1111-111111111111';
   const userId = 'user-agent-99';
 
@@ -18,6 +20,7 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         WarRoomGateway,
+        { provide: AuthService, useFactory: () => { const a = new AuthService({ get: (k: string) => (k === 'JWT_SECRET' ? mockJwtSecret : undefined) } as any, {} as any); a.onModuleInit(); return a; } },
         {
           provide: ConfigService,
           useValue: {
@@ -31,6 +34,7 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
     }).compile();
 
     gateway = module.get<WarRoomGateway>(WarRoomGateway);
+    auth = module.get(AuthService);
 
     mockServer = {
       to: jest.fn().mockReturnThis(),
@@ -60,11 +64,7 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
 
   describe('Multi-Tenant Handshake Authentication & Room Isolation', () => {
     it('should authenticate client with valid JWT in handshake.auth.token and join tenant & agent rooms', () => {
-      const token = jwt.sign(
-        { tenantId, sub: userId, role: 'AGENT' },
-        mockJwtSecret,
-        { expiresIn: '1h' },
-      );
+      const token = auth.sign({ tenantId, userId, role: 'AGENT' }).token;
       mockSocket.handshake.auth.token = token;
 
       gateway.handleConnection(mockSocket);
@@ -86,10 +86,7 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
     });
 
     it('should authenticate client when token is in authorization header', () => {
-      const token = jwt.sign(
-        { tenant_id: tenantId, userId, roles: ['DISPATCHER'] },
-        mockJwtSecret,
-      );
+      const token = auth.sign({ tenantId, userId, role: 'DISPATCHER' }).token;
       mockSocket.handshake.headers['authorization'] = `Bearer ${token}`;
 
       gateway.handleConnection(mockSocket);
@@ -100,17 +97,14 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
       expect(mockSocket.disconnect).not.toHaveBeenCalled();
     });
 
-    it('should authenticate client when token is in query params', () => {
-      const token = jwt.sign(
-        { tenantId, sub: userId, role: 'ADMIN' },
-        mockJwtSecret,
-      );
+    it('should reject a token supplied only via query params (leaks into logs)', () => {
+      const token = auth.sign({ tenantId, userId, role: 'ADMIN' }).token;
       mockSocket.handshake.query.token = token;
 
       gateway.handleConnection(mockSocket);
 
-      expect(mockSocket.join).toHaveBeenCalledWith(`tenant:${tenantId}:war-room`);
-      expect(mockSocket.disconnect).not.toHaveBeenCalled();
+      expect(mockSocket.disconnect).toHaveBeenCalledWith(true);
+      expect(mockSocket.join).not.toHaveBeenCalled();
     });
 
     it('should reject and disconnect client if token is missing', () => {
@@ -142,7 +136,7 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
     });
 
     it('should reject token that lacks tenantId claim', () => {
-      const token = jwt.sign({ sub: userId }, mockJwtSecret);
+      const token = jwt.sign({ sub: userId }, mockJwtSecret, { issuer: 'chronos', audience: 'chronos-api' });
       mockSocket.handshake.auth.token = token;
 
       gateway.handleConnection(mockSocket);

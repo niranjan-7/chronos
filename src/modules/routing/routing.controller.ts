@@ -1,3 +1,6 @@
+import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { Roles, SUPERVISOR_ROLES } from '../../common/decorators/roles.decorator';
+import { ForbiddenException } from '@nestjs/common';
 import {
   Body,
   Controller,
@@ -33,6 +36,7 @@ export class RoutingController {
   }
 
   @Post('agents/:id/skills')
+  @Roles(...SUPERVISOR_ROLES)
   @HttpCode(HttpStatus.OK)
   async registerAgentSkills(
     @Param('id') agentId: string,
@@ -53,7 +57,12 @@ export class RoutingController {
   async updateAgentStatus(
     @Param('id') agentId: string,
     @Body() dto: UpdateAgentStatusDto,
+    @CurrentUser('userId') callerId?: string,
+    @CurrentUser('roles') roles?: string[],
   ) {
+    if (callerId !== agentId && !(roles ?? []).some((r) => SUPERVISOR_ROLES.includes(r))) {
+      throw new ForbiddenException('You may only change your own status.');
+    }
     const tenantId = this.getTenantId();
     await this.routingService.updateAgentStatus(tenantId, agentId, dto.status);
     return { success: true, message: `Agent status updated to ${dto.status}.` };

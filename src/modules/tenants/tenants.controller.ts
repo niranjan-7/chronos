@@ -1,5 +1,6 @@
 import {
   Body,
+  ForbiddenException,
   Controller,
   Get,
   HttpCode,
@@ -13,12 +14,18 @@ import { TenantsService } from './tenants.service';
 import { CreateTenantDto } from './dto/create-tenant.dto';
 import { UpdateTenantDto } from './dto/update-tenant.dto';
 import { CurrentTenant } from '../../common/decorators/current-tenant.decorator';
-import { SkipTenantCheck } from '../../common/decorators/public.decorator';
+import { ADMIN_ROLES, Roles } from '../../common/decorators/roles.decorator';
 import {
   CreateHolidayDto,
   TenantCalendarService,
   UpdateCalendarDto,
 } from './services/tenant-calendar.service';
+
+function assertOwnTenant(requestedId: string, tenantId: string): void {
+  if (requestedId !== tenantId) {
+    throw new ForbiddenException('Cross-tenant access denied.');
+  }
+}
 
 @Controller('tenants')
 export class TenantsController {
@@ -28,14 +35,14 @@ export class TenantsController {
   ) {}
 
   @Post()
-  @SkipTenantCheck()
+  @Roles('SYSTEM')
   @HttpCode(HttpStatus.CREATED)
   async createTenant(@Body() dto: CreateTenantDto) {
     return this.tenantsService.createTenant(dto);
   }
 
   @Get()
-  @SkipTenantCheck()
+  @Roles('SYSTEM')
   async listTenants() {
     return this.tenantsService.listTenants();
   }
@@ -46,46 +53,51 @@ export class TenantsController {
   }
 
   @Get(':id')
-  @SkipTenantCheck()
-  async getTenantById(@Param('id') id: string) {
+  async getTenantById(@Param('id') id: string, @CurrentTenant() tenantId: string) {
+    assertOwnTenant(id, tenantId);
     return this.tenantsService.getTenantById(id);
   }
 
   @Patch(':id')
-  @SkipTenantCheck()
-  async updateTenant(@Param('id') id: string, @Body() dto: UpdateTenantDto) {
+  @Roles(...ADMIN_ROLES)
+  async updateTenant(@Param('id') id: string, @Body() dto: UpdateTenantDto, @CurrentTenant() tenantId: string) {
+    assertOwnTenant(id, tenantId);
     return this.tenantsService.updateTenant(id, dto);
   }
 
   // --- Phase 5: Business Calendar & Holiday Endpoints ---
 
   @Get(':id/calendar')
-  @SkipTenantCheck()
-  async getCalendar(@Param('id') id: string) {
+  async getCalendar(@Param('id') id: string, @CurrentTenant() tenantId: string) {
+    assertOwnTenant(id, tenantId);
     return this.calendarService.getTenantCalendarContext(id);
   }
 
   @Put(':id/calendar')
-  @SkipTenantCheck()
+  @Roles(...ADMIN_ROLES)
   async updateCalendar(
     @Param('id') id: string,
     @Body() dto: UpdateCalendarDto,
+    @CurrentTenant() tenantId: string,
   ) {
+    assertOwnTenant(id, tenantId);
     return this.calendarService.updateCalendar(id, dto);
   }
 
   @Post(':id/holidays')
-  @SkipTenantCheck()
+  @Roles(...ADMIN_ROLES)
   async addHoliday(
     @Param('id') id: string,
     @Body() dto: CreateHolidayDto,
+    @CurrentTenant() tenantId: string,
   ) {
+    assertOwnTenant(id, tenantId);
     return this.calendarService.addHoliday(id, dto);
   }
 
   @Get(':id/holidays')
-  @SkipTenantCheck()
-  async listHolidays(@Param('id') id: string) {
+  async listHolidays(@Param('id') id: string, @CurrentTenant() tenantId: string) {
+    assertOwnTenant(id, tenantId);
     return this.calendarService.listHolidays(id);
   }
 }

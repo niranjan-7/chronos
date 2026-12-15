@@ -15,6 +15,9 @@ import { UpdateTicketDto } from './dto/update-ticket.dto';
 import { ClaimNextTicketDto, ClaimSpecificTicketDto } from './dto/claim-ticket.dto';
 import { TransitionTicketDto } from './dto/transition-ticket.dto';
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
+import { ChaosEnabledGuard } from '../../common/guards/chaos-enabled.guard';
+import { Roles, SUPERVISOR_ROLES } from '../../common/decorators/roles.decorator';
+import { UseGuards } from '@nestjs/common';
 import { RoutingMode, TicketPriority, TicketStatus } from '@prisma/client';
 
 @Controller('tickets')
@@ -31,6 +34,8 @@ export class TicketsController {
    * Concurrency & Chaos Simulator: Dispatches N rapid tickets across random priorities and skills.
    */
   @Post('simulate/burst')
+  @UseGuards(ChaosEnabledGuard)
+  @Roles(...SUPERVISOR_ROLES)
   @HttpCode(HttpStatus.CREATED)
   async simulateBurst(@Body('count') count?: number) {
     const burstCount = Math.min(50, Math.max(1, count ?? 20));
@@ -78,8 +83,9 @@ export class TicketsController {
   async claimNextTicket(
     @Body() dto: ClaimNextTicketDto,
     @CurrentUser('userId') currentUserId?: string,
+    @CurrentUser('roles') roles?: string[],
   ) {
-    return this.ticketsService.claimNextTicket(dto, currentUserId);
+    return this.ticketsService.claimNextTicket(dto, currentUserId, roles ?? []);
   }
 
   /**
@@ -91,8 +97,9 @@ export class TicketsController {
     @Param('id') id: string,
     @Body() dto: ClaimSpecificTicketDto,
     @CurrentUser('userId') currentUserId?: string,
+    @CurrentUser('roles') roles?: string[],
   ) {
-    return this.ticketsService.claimSpecificTicket(id, dto, currentUserId);
+    return this.ticketsService.claimSpecificTicket(id, dto, currentUserId, roles ?? []);
   }
 
   /**
@@ -105,8 +112,9 @@ export class TicketsController {
     @Param('id') id: string,
     @Body() dto: TransitionTicketDto,
     @CurrentUser('userId') currentUserId?: string,
+    @CurrentUser('roles') roles?: string[],
   ) {
-    return this.ticketsService.transitionTicket(id, dto, currentUserId);
+    return this.ticketsService.transitionTicket(id, dto, currentUserId, roles ?? []);
   }
 
   @Get()
@@ -132,6 +140,7 @@ export class TicketsController {
   }
 
   @Patch(':id')
+  @Roles(...SUPERVISOR_ROLES)
   async updateTicket(
     @Param('id') id: string,
     @Body() dto: UpdateTicketDto,

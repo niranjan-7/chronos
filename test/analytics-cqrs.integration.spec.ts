@@ -51,7 +51,7 @@ describe('CQRS Read Layer & Pre-Aggregated Redis Caching Integration', () => {
     });
 
     metricsService = new AnalyticsMetricsService(redis, prisma);
-    gateway = new EventsGateway();
+    gateway = new EventsGateway({ verify: () => null } as any);
     webhookService = new WebhookDispatcherService(webhookQueue, prisma);
     listener = new AnalyticsEventListener(metricsService, gateway, webhookService);
 

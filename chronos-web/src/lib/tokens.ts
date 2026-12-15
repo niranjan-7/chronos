@@ -1,9 +1,5 @@
 import { Tenant } from '../types/tenant';
 
-export const CHRONOS_DEFAULT_JWT_SECRET =
-  process.env.NEXT_PUBLIC_JWT_SECRET ||
-  'chronos-super-secret-jwt-key-32-chars-min!';
-
 export const DEFAULT_TENANTS: Tenant[] = [
   {
     id: 'a03a3200-b6ed-4314-b1d5-a24099a62f9a',
@@ -105,61 +101,21 @@ export const DEFAULT_TENANTS: Tenant[] = [
   },
 ];
 
-function base64UrlEncode(str: string): string {
-  const base64 = typeof btoa === 'function' ? btoa(str) : Buffer.from(str).toString('base64');
-  return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-
-function bufferToBase64Url(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  let binary = '';
-  for (let i = 0; i < bytes.byteLength; i++) {
-    binary += String.fromCharCode(bytes[i]);
-  }
-  return base64UrlEncode(binary);
-}
-
 /**
- * Generates a browser-signed HS256 JWT token using native Web Crypto API.
+ * Requests an access token from the Chronos API. The server verifies the user exists in the tenant and
+ * signs the JWT; no secret ever reaches the browser. Works only while the API has AUTH_DEV_LOGIN=true
+ * (non-production); real deployments should post credentials to /auth/login instead.
  */
-export async function createClientJwt(
-  tenantId: string,
-  userId: string,
-  role: string,
-  secret: string = CHRONOS_DEFAULT_JWT_SECRET,
-): Promise<string> {
-  const header = { alg: 'HS256', typ: 'JWT' };
-  const now = Math.floor(Date.now() / 1000);
-  const payload = {
-    sub: userId,
-    userId,
-    tenantId,
-    tenant_id: tenantId,
-    role,
-    roles: [role],
-    iat: now,
-    exp: now + 86400 * 7, // 7 days
-  };
-
-  const encodedHeader = base64UrlEncode(JSON.stringify(header));
-  const encodedPayload = base64UrlEncode(JSON.stringify(payload));
-  const data = `${encodedHeader}.${encodedPayload}`;
-
-  if (typeof crypto !== 'undefined' && crypto.subtle) {
-    const encoder = new TextEncoder();
-    const keyData = encoder.encode(secret);
-    const key = await crypto.subtle.importKey(
-      'raw',
-      keyData,
-      { name: 'HMAC', hash: 'SHA-256' },
-      false,
-      ['sign'],
-    );
-    const signature = await crypto.subtle.sign('HMAC', key, encoder.encode(data));
-    const encodedSignature = bufferToBase64Url(signature);
-    return `${data}.${encodedSignature}`;
+export async function fetchAccessToken(tenantId: string, userId: string): Promise<string> {
+  const base = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
+  const res = await fetch(`${base}/auth/dev-token`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tenantId, userId }),
+  });
+  if (!res.ok) {
+    throw new Error(`Token request failed (${res.status})`);
   }
-
-  // Fallback signature for non-crypto environments
-  return `${data}.mock_dev_signature_${base64UrlEncode(secret).slice(0, 16)}`;
+  const data = (await res.json()) as { accessToken: string };
+  return data.accessToken;
 }

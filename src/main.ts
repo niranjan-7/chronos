@@ -32,8 +32,12 @@ async function bootstrap() {
   );
 
   // Enable CORS with tenant header exposure
+  const allowedOrigins = (configService.get<string>('CORS_ORIGINS') || 'http://localhost:3001')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean);
   app.enableCors({
-    origin: '*',
+    origin: allowedOrigins,
     exposedHeaders: ['x-tenant-id', 'x-request-id'],
   });
 

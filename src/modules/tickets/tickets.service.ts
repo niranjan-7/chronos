@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -20,6 +21,8 @@ import {
   TicketTransitionedEvent,
 } from '../../common/events/ticket.events';
 
+const SUPERVISOR_ROLES = ['TENANT_ADMIN', 'SUPERVISOR', 'SYSTEM'];
+
 @Injectable()
 export class TicketsService {
   constructor(
@@ -27,6 +30,38 @@ export class TicketsService {
     private readonly prisma: PrismaService,
     private readonly eventEmitter: EventEmitter2,
   ) {}
+
+  /**
+   * Resolves who is acting. An authenticated caller always acts as themselves; only supervisors/admins
+   * may act on behalf of another agent, and that agent must belong to the caller's tenant.
+   * Calls without an HTTP identity (internal services, tests) are trusted.
+   */
+  private async resolveAgentId(
+    requested: string | undefined,
+    authenticatedUserId: string | undefined,
+    roles: string[],
+  ): Promise<string> {
+    if (!authenticatedUserId) {
+      if (!requested) {
+        throw new BadRequestException('An agentId is required.');
+      }
+      return requested;
+    }
+    if (!requested || requested === authenticatedUserId) {
+      return authenticatedUserId;
+    }
+    if (!roles.some((r) => SUPERVISOR_ROLES.includes(r))) {
+      throw new ForbiddenException('You may only act as yourself.');
+    }
+    const target = await this.prisma.user.findFirst({
+      where: { id: requested, tenantId: this.ticketsRepository.getTenantId() },
+      select: { id: true },
+    });
+    if (!target) {
+      throw new BadRequestException('Target agent does not exist in this tenant.');
+    }
+    return requested;
+  }
 
   async createTicket(dto: CreateTicketDto, authenticatedUserId?: string): Promise<Ticket> {
     const tenantId = this.ticketsRepository.getTenantId();
@@ -80,13 +115,9 @@ export class TicketsService {
   async claimNextTicket(
     dto: ClaimNextTicketDto,
     authenticatedUserId?: string,
+    roles: string[] = [],
   ): Promise<ClaimResult> {
-    const agentId = dto.agentId || authenticatedUserId;
-    if (!agentId) {
-      throw new BadRequestException(
-        'An agentId must be provided in the request body or via authenticated user context.',
-      );
-    }
+    const agentId = await this.resolveAgentId(dto.agentId, authenticatedUserId, roles);
 
     const result = await this.ticketsRepository.claimNextTicket(
       agentId,
@@ -118,13 +149,9 @@ export class TicketsService {
     ticketId: string,
     dto: ClaimSpecificTicketDto,
     authenticatedUserId?: string,
+    roles: string[] = [],
   ): Promise<Ticket> {
-    const agentId = dto.agentId || authenticatedUserId;
-    if (!agentId) {
-      throw new BadRequestException(
-        'An agentId must be provided in the request body or via authenticated user context.',
-      );
-    }
+    const agentId = await this.resolveAgentId(dto.agentId, authenticatedUserId, roles);
 
     const ticket = await this.ticketsRepository.claimSpecificTicket(ticketId, agentId);
 
@@ -151,9 +178,23 @@ export class TicketsService {
     ticketId: string,
     dto: TransitionTicketDto,
     authenticatedUserId?: string,
+    roles: string[] = [],
   ): Promise<Ticket> {
     const existing = await this.getTicketById(ticketId);
     const previousStatus = existing.status;
+
+    const isSupervisor = roles.some((r) => SUPERVISOR_ROLES.includes(r));
+    if (
+      authenticatedUserId &&
+      !isSupervisor &&
+      existing.assignedAgentId &&
+      existing.assignedAgentId !== authenticatedUserId
+    ) {
+      throw new ForbiddenException('Only the assigned agent or a supervisor may transition this ticket.');
+    }
+    if (dto.assignedAgentId) {
+      dto.assignedAgentId = await this.resolveAgentId(dto.assignedAgentId, authenticatedUserId, roles);
+    }
 
     const updated = await this.ticketsRepository.transitionTicketStatus({
       ticketId,

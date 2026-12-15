@@ -9,14 +9,18 @@ import {
   Patch,
   Post,
   Query,
+  UseGuards,
 } from '@nestjs/common';
 import { CurrentTenant } from '../../common/decorators/current-tenant.decorator';
 import { WebhookDispatcherService } from './services/webhook-dispatcher.service';
+import { ChaosEnabledGuard } from '../../common/guards/chaos-enabled.guard';
+import { ADMIN_ROLES, Roles } from '../../common/decorators/roles.decorator';
 import { CircuitBreakerService } from './services/circuit-breaker.service';
 import { CreateWebhookEndpointDto } from './dto/create-webhook-endpoint.dto';
 import { UpdateWebhookEndpointDto } from './dto/update-webhook-endpoint.dto';
 
 @Controller('webhooks')
+@Roles(...ADMIN_ROLES)
 export class WebhooksController {
   constructor(
     private readonly dispatcherService: WebhookDispatcherService,
@@ -121,6 +125,7 @@ export class WebhooksController {
    * Chaos Test: Trips circuit breaker for an endpoint to OPEN for 60s.
    */
   @Post('endpoints/:id/circuit/trip')
+  @UseGuards(ChaosEnabledGuard)
   @HttpCode(HttpStatus.OK)
   async tripCircuit(
     @CurrentTenant() tenantId: string,
@@ -140,6 +145,7 @@ export class WebhooksController {
    * Chaos Test: Simulates 10 rapid 500-error webhook failures to trip circuit.
    */
   @Post('endpoints/:id/circuit/simulate-failures')
+  @UseGuards(ChaosEnabledGuard)
   @HttpCode(HttpStatus.OK)
   async simulateFailures(
     @CurrentTenant() tenantId: string,

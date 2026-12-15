@@ -4,7 +4,13 @@ import { ConfigModule, ConfigService } from '@nestjs/config';
 import { EventEmitterModule, EventEmitter2 } from '@nestjs/event-emitter';
 import { ClsModule } from 'nestjs-cls';
 import { io, Socket as ClientSocket } from 'socket.io-client';
-import * as jwt from 'jsonwebtoken';
+import * as realJwt from 'jsonwebtoken';
+import { AuthModule } from '../src/modules/auth/auth.module';
+
+const jwt = {
+  sign: (payload: object, secret: string, opts: realJwt.SignOptions = {}) =>
+    realJwt.sign(payload, secret, { issuer: 'chronos', audience: 'chronos-api', ...opts }),
+};
 import { PrismaService } from '../src/common/database/prisma.service';
 import { RedisIoAdapter } from '../src/modules/war-room/adapters/redis-io.adapter';
 import { WarRoomGateway } from '../src/modules/war-room/gateways/war-room.gateway';
@@ -58,6 +64,7 @@ describe('Real-Time War-Room Gateway & Redis Pub/Sub Adapter (Integration)', () 
         EventEmitterModule.forRoot({
           wildcard: false,
         }),
+        AuthModule,
         CommonModule,
       ],
       providers: [WarRoomGateway, WarRoomEventListener],

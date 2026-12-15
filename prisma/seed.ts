@@ -1,6 +1,12 @@
+import { randomBytes, scryptSync } from 'crypto';
 import { PrismaClient, UserRole, AgentStatus, TicketPriority, TicketStatus, RoutingMode } from '@prisma/client';
 
 const prisma = new PrismaClient();
+
+function hashPassword(password: string): string {
+  const salt = randomBytes(16);
+  return `scrypt$${salt.toString('hex')}$${scryptSync(password, salt, 64).toString('hex')}`;
+}
 
 async function main() {
   console.log('Seeding Chronos development database...');
@@ -114,11 +120,13 @@ async function main() {
     },
   ];
 
+  const seedPassword = process.env.SEED_USER_PASSWORD || 'chronos-dev-password';
   for (const u of users) {
+    const passwordHash = hashPassword(seedPassword);
     await prisma.user.upsert({
       where: { id: u.id },
-      update: { status: u.status, maxConcurrentTickets: u.maxConcurrentTickets },
-      create: u,
+      update: { status: u.status, maxConcurrentTickets: u.maxConcurrentTickets, passwordHash },
+      create: { ...u, passwordHash },
     });
   }
 

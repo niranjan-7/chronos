@@ -96,7 +96,12 @@ describe('Analytics & CQRS Module (Phase 4 Unit Tests)', () => {
     let mockServer: any;
 
     beforeEach(() => {
-      gateway = new EventsGateway();
+      const authMock = {
+        verify: jest.fn((t: string) =>
+          t === 'valid' ? { userId: 'u1', tenantId: 'a03a3200-b6ed-4314-b1d5-a24099a62f9a', roles: [], raw: {} } : null,
+        ),
+      };
+      gateway = new EventsGateway(authMock as any);
       mockServer = {
         to: jest.fn().mockReturnValue({
           emit: jest.fn(),
@@ -118,7 +123,7 @@ describe('Analytics & CQRS Module (Phase 4 Unit Tests)', () => {
       };
     });
 
-    it('should reject connection when x-tenant-id is missing', () => {
+    it('should reject connection when token is missing', () => {
       gateway.handleConnection(mockClient);
 
       expect(mockClient.emit).toHaveBeenCalledWith('error', expect.any(Object));
@@ -126,8 +131,9 @@ describe('Analytics & CQRS Module (Phase 4 Unit Tests)', () => {
       expect(mockClient.join).not.toHaveBeenCalled();
     });
 
-    it('should authenticate client and join tenant room when valid UUID header is present', () => {
-      mockClient.handshake.headers['x-tenant-id'] = 'a03a3200-b6ed-4314-b1d5-a24099a62f9a';
+    it('should authenticate client and join the token tenant room (header ignored)', () => {
+      mockClient.handshake.headers['x-tenant-id'] = 'ffffffff-ffff-4fff-8fff-ffffffffffff';
+      mockClient.handshake.auth = { token: 'valid' };
 
       gateway.handleConnection(mockClient);
 
