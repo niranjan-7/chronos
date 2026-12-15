@@ -36,4 +36,5 @@ export interface OutboxRow {
   event_type: string;
   payload: any;
   retry_count: number;
+  seq?: bigint;
 }

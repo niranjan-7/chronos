@@ -108,7 +108,9 @@ describe('OutboxRelayService', () => {
     service = module.get<OutboxRelayService>(OutboxRelayService);
   });
 
-  afterEach(() => {
+  afterEach(async () => {
+    // stops the post-batch re-schedule loop (mocked claims never run dry)
+    await service.onModuleDestroy();
     jest.clearAllMocks();
   });
 

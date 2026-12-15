@@ -16,6 +16,11 @@ import {
   OUTBOX_BATCH_SIZE,
   OUTBOX_MAX_RETRIES,
   OUTBOX_SWEEPER_INTERVAL_MS,
+  OUTBOX_PROCESSING_TIMEOUT_MS,
+  OUTBOX_REAPER_INTERVAL_MS,
+  OUTBOX_RETENTION_DAYS,
+  OUTBOX_RETENTION_INTERVAL_MS,
+  OUTBOX_RETENTION_DELETE_BATCH,
   OUTBOX_EVENT_TICKET_CREATED,
   OUTBOX_EVENT_TICKET_STATUS_CHANGED,
   OUTBOX_EVENT_TICKET_CLAIMED,
@@ -56,6 +61,8 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
   private isDestroyed = false;
   private debounceTimer: NodeJS.Timeout | null = null;
   private sweeperInterval: NodeJS.Timeout | null = null;
+  private reaperInterval: NodeJS.Timeout | null = null;
+  private retentionInterval: NodeJS.Timeout | null = null;
 
   constructor(
     private readonly prisma: PrismaService,
@@ -83,7 +90,18 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
         });
       }, OUTBOX_SWEEPER_INTERVAL_MS);
 
-      // 4. Initial immediate sweep on startup
+      // 4. Maintenance: recover rows stuck in PROCESSING, and purge old PUBLISHED rows
+      this.reaperInterval = setInterval(() => {
+        this.reapStuckEvents().catch((err) => this.logger.error(`Outbox reaper error: ${err.message}`));
+      }, OUTBOX_REAPER_INTERVAL_MS);
+      this.reaperInterval.unref();
+      this.retentionInterval = setInterval(() => {
+        this.purgePublishedEvents().catch((err) => this.logger.error(`Outbox retention error: ${err.message}`));
+      }, OUTBOX_RETENTION_INTERVAL_MS);
+      this.retentionInterval.unref();
+
+      // 5. Initial immediate sweep on startup (also reap anything left PROCESSING by a previous crash)
+      await this.reapStuckEvents().catch(() => 0);
       this.scheduleProcessing();
 
       this.logger.log('OutboxRelayService initialized (Push/Poll hybrid relay active)');
@@ -101,6 +119,14 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     if (this.sweeperInterval) {
       clearInterval(this.sweeperInterval);
       this.sweeperInterval = null;
+    }
+    if (this.reaperInterval) {
+      clearInterval(this.reaperInterval);
+      this.reaperInterval = null;
+    }
+    if (this.retentionInterval) {
+      clearInterval(this.retentionInterval);
+      this.retentionInterval = null;
     }
     if (this.pgClient) {
       try {
@@ -121,6 +147,25 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
         CREATE INDEX IF NOT EXISTS idx_outbox_pending_partial
         ON outbox_events (status, next_attempt_at)
         WHERE status = 'PENDING';
+      `);
+
+      // Supports the per-aggregate "no earlier unresolved event" ordering check
+      await this.prisma.$executeRawUnsafe(`
+        CREATE INDEX IF NOT EXISTS idx_outbox_unresolved_by_aggregate
+        ON outbox_events (aggregate_id, seq)
+        WHERE status IN ('PENDING', 'PROCESSING');
+      `);
+
+      // Supports retention deletes and the stuck-PROCESSING reaper
+      await this.prisma.$executeRawUnsafe(`
+        CREATE INDEX IF NOT EXISTS idx_outbox_published_processed_at
+        ON outbox_events (processed_at)
+        WHERE status = 'PUBLISHED';
+      `);
+      await this.prisma.$executeRawUnsafe(`
+        CREATE INDEX IF NOT EXISTS idx_outbox_processing_started
+        ON outbox_events (processing_started_at)
+        WHERE status = 'PROCESSING';
       `);
 
       await this.prisma.$executeRawUnsafe(`
@@ -233,30 +278,49 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     let processedCount = 0;
 
     try {
-      // 1. Atomically fetch and lock up to 50 PENDING rows with SKIP LOCKED
-      const events = await this.prisma.$queryRaw<OutboxRow[]>`
-        SELECT id, tenant_id, aggregate_type, aggregate_id, event_type, payload, retry_count
-        FROM outbox_events
-        WHERE status = 'PENDING'::"OutboxStatus"
-          AND next_attempt_at <= NOW()
-        ORDER BY created_at ASC
-        LIMIT ${OUTBOX_BATCH_SIZE}
-        FOR UPDATE SKIP LOCKED;
+      // 1+2. Claim a batch in ONE statement. The lock taken by FOR UPDATE SKIP LOCKED is only held for the
+      // duration of its own transaction, so selecting and then updating in separate statements would let a
+      // second relay replica claim the same rows. Doing SELECT ... FOR UPDATE SKIP LOCKED inside an
+      // UPDATE ... RETURNING makes claim + PROCESSING mark atomic.
+      //
+      // Ordering: a row is only claimable when no earlier event for the same aggregate (ticket) is still
+      // PENDING or PROCESSING, so events of one ticket are delivered strictly in insert order (seq), even
+      // across retries, batches and replicas. Different tickets are still processed in parallel.
+      const claimed = await this.prisma.$queryRaw<OutboxRow[]>`
+        WITH candidates AS (
+          SELECT e.id
+          FROM outbox_events e
+          WHERE e.status = 'PENDING'::"OutboxStatus"
+            AND e.next_attempt_at <= NOW()
+            AND NOT EXISTS (
+              SELECT 1 FROM outbox_events p
+              WHERE p.aggregate_id = e.aggregate_id
+                AND p.seq < e.seq
+                AND p.status IN ('PENDING'::"OutboxStatus", 'PROCESSING'::"OutboxStatus")
+            )
+          ORDER BY e.seq ASC
+          LIMIT ${OUTBOX_BATCH_SIZE}
+          FOR UPDATE OF e SKIP LOCKED
+        )
+        UPDATE outbox_events o
+        SET status = 'PROCESSING'::"OutboxStatus",
+            processing_started_at = NOW()
+        FROM candidates c
+        WHERE o.id = c.id
+        RETURNING o.id, o.tenant_id, o.aggregate_type, o.aggregate_id,
+                  o.event_type, o.payload, o.retry_count, o.seq;
       `;
 
-      if (!events || events.length === 0) {
+      if (!claimed || claimed.length === 0) {
         return 0;
       }
 
-      processedCount = events.length;
-      const eventIds = events.map((e) => e.id);
+      // RETURNING does not guarantee order
+      const events = [...claimed].sort((x, y) =>
+        x.seq === undefined || y.seq === undefined ? 0 : x.seq < y.seq ? -1 : x.seq > y.seq ? 1 : 0,
+      );
 
-      // 2. Mark batch as PROCESSING
-      await this.prisma.$executeRaw`
-        UPDATE outbox_events
-        SET status = 'PROCESSING'::"OutboxStatus"
-        WHERE id = ANY(${eventIds}::uuid[]);
-      `;
+      processedCount = events.length;
 
       const bulkJobsToEnqueue: {
         name: string;
@@ -353,7 +417,9 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
       }
 
       // 7. If batch was full, immediately schedule next iteration to drain backlog
-      if (events.length === OUTBOX_BATCH_SIZE) {
+      // Also re-run after any successful batch: later events of the same ticket were held back by the
+      // ordering rule and become eligible now.
+      if (events.length === OUTBOX_BATCH_SIZE || successfullyProcessedIds.length > 0) {
         this.scheduleProcessing();
       }
     } catch (batchErr: any) {
@@ -363,6 +429,59 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
     }
 
     return processedCount;
+  }
+
+  /**
+   * Recovers rows left in PROCESSING by a relay that crashed mid-batch: returns them to PENDING
+   * (counting the lost attempt) or dead-letters them once retries are exhausted.
+   * Delivery is at-least-once, so handlers must tolerate a replay of a reaped event.
+   */
+  async reapStuckEvents(timeoutMs: number = OUTBOX_PROCESSING_TIMEOUT_MS): Promise<number> {
+    const timeoutSecs = timeoutMs / 1000;
+    const reaped = await this.prisma.$queryRaw<{ id: string }[]>`
+      UPDATE outbox_events
+      SET status = CASE WHEN retry_count + 1 >= ${OUTBOX_MAX_RETRIES}
+                        THEN 'DEAD_LETTER'::"OutboxStatus"
+                        ELSE 'PENDING'::"OutboxStatus" END,
+          retry_count = retry_count + 1,
+          next_attempt_at = NOW(),
+          processing_started_at = NULL,
+          error = 'Reaped: stuck in PROCESSING (relay crashed or timed out)'
+      WHERE status = 'PROCESSING'::"OutboxStatus"
+        AND COALESCE(processing_started_at, created_at) < NOW() - make_interval(secs => ${timeoutSecs}::double precision)
+      RETURNING id;
+    `;
+    if (reaped.length > 0) {
+      this.logger.warn(`[OutboxRelay REAPER] Recovered ${reaped.length} event(s) stuck in PROCESSING`);
+      this.scheduleProcessing();
+    }
+    return reaped.length;
+  }
+
+  /**
+   * Deletes PUBLISHED rows older than the retention window in small batches so the table (and its
+   * indexes) stay small. DEAD_LETTER rows are kept for operator inspection.
+   */
+  async purgePublishedEvents(retentionDays: number = OUTBOX_RETENTION_DAYS): Promise<number> {
+    let total = 0;
+    for (let i = 0; i < 20; i++) {
+      const deleted = await this.prisma.$executeRaw`
+        DELETE FROM outbox_events
+        WHERE id IN (
+          SELECT id FROM outbox_events
+          WHERE status = 'PUBLISHED'::"OutboxStatus"
+            AND processed_at < NOW() - make_interval(days => ${retentionDays}::int)
+          LIMIT ${OUTBOX_RETENTION_DELETE_BATCH}
+          FOR UPDATE SKIP LOCKED
+        );
+      `;
+      total += deleted;
+      if (deleted < OUTBOX_RETENTION_DELETE_BATCH) break;
+    }
+    if (total > 0) {
+      this.logger.log(`[OutboxRelay RETENTION] Purged ${total} published event(s) older than ${retentionDays}d`);
+    }
+    return total;
   }
 
   /**

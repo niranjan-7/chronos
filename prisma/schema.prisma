@@ -286,9 +286,14 @@ model OutboxEvent {
   createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
   processedAt   DateTime?    @map("processed_at") @db.Timestamptz(6)
   error         String?      @db.Text
+  /// Set when the relay claims the row; used by the reaper to recover rows stuck in PROCESSING.
+  processingStartedAt DateTime? @map("processing_started_at") @db.Timestamptz(6)
+  /// Monotonic insert order; defines per-aggregate delivery order (created_at can tie within a transaction).
+  seq           BigInt       @default(autoincrement())
 
   tenant Tenant @relation(fields: [tenantId], references: [id], onDelete: Cascade)
 
+  @@index([aggregateId, seq], name: "idx_outbox_aggregate_seq")
   @@index([status, nextAttemptAt], name: "idx_outbox_status_next_attempt")
   @@index([tenantId, status], name: "idx_outbox_tenant_status")
   @@map("outbox_events")
