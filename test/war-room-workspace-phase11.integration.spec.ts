@@ -7,10 +7,18 @@ import { TicketStatus as PrismaTicketStatus } from '@prisma/client';
 describe('Phase 11: War-Room Telemetry Matrix & Workspace Agent Lifecycle (Integration)', () => {
   const stateMachine = new TicketStateMachine();
 
-  beforeEach(() => {
+  beforeAll(() => {
+    // The store requests tokens from the API; no server runs in this suite, so answer locally.
+    (global as any).fetch = jest.fn(async (_url: string, init: { body: string }) => {
+      const { tenantId, userId } = JSON.parse(init.body);
+      return { ok: true, status: 200, json: async () => ({ accessToken: `server-issued.${tenantId}.${userId}` }) };
+    });
+  });
+
+  beforeEach(async () => {
     // Reset tenant store
     const acmeTenant = DEFAULT_TENANTS[0];
-    useTenantStore.getState().setTenant(acmeTenant);
+    await useTenantStore.getState().setTenant(acmeTenant);
   });
 
   describe('War-Room SLA Countdown & Urgency Calculation Rules', () => {

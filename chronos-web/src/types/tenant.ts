@@ -30,8 +30,10 @@ export interface TenantContextState {
   activeTenant: Tenant;
   activePersona: Persona;
   token: string;
-  setTenant: (tenant: Tenant) => void;
-  setPersona: (persona: Persona) => void;
+  /** Set when the API could not issue a token for the last switch; cleared on success. */
+  authError: string | null;
+  setTenant: (tenant: Tenant) => Promise<void>;
+  setPersona: (persona: Persona) => Promise<void>;
   setAgentStatus: (status: AgentStatus) => void;
-  switchTenantAndPersona: (tenant: Tenant, persona?: Persona) => void;
+  switchTenantAndPersona: (tenant: Tenant, persona?: Persona) => Promise<void>;
 }

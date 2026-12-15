@@ -90,6 +90,20 @@ describe('Phase 10: Frontend Architecture, Tenant Context Switcher & Telemetry S
       expect(updated.token).toContain(starkTenant.id);
     });
 
+    it('does not throw or switch when the API cannot issue a token; surfaces authError instead', async () => {
+      const before = useTenantStore.getState().activeTenant;
+      fetchMock.mockImplementation(async () => {
+        throw new Error('connect ECONNREFUSED');
+      });
+      const spy = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      await expect(useTenantStore.getState().setTenant(DEFAULT_TENANTS[2])).resolves.toBeUndefined();
+
+      expect(useTenantStore.getState().activeTenant.id).toBe(before.id);
+      expect(useTenantStore.getState().authError).toMatch(/could not sign in/i);
+      spy.mockRestore();
+    });
+
     it('should switch persona within tenant and preserve active tenant boundary', async () => {
       const tenant = DEFAULT_TENANTS[0];
       const adminPersona = tenant.personas[0];
