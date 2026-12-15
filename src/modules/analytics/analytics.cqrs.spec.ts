@@ -19,16 +19,34 @@ describe('Analytics & CQRS Module (Phase 4 Unit Tests)', () => {
         hincrby: jest.fn().mockResolvedValue(1),
         hset: jest.fn().mockResolvedValue(1),
         expire: jest.fn().mockResolvedValue(1),
+        exists: jest.fn().mockResolvedValue(1),
+        multi: jest.fn().mockImplementation(() => {
+          const chain: any = {};
+          chain.hset = jest.fn((k: string, p: unknown) => {
+            mockRedis.hset(k, p);
+            return chain;
+          });
+          chain.expire = jest.fn((k: string, ttl: number) => {
+            mockRedis.expire(k, ttl);
+            return chain;
+          });
+          chain.exec = jest.fn().mockResolvedValue([]);
+          return chain;
+        }),
         pipeline: jest.fn().mockReturnValue({
           hincrby: jest.fn().mockReturnThis(),
           exec: jest.fn().mockResolvedValue([]),
         }),
       };
 
+      const dbRow = {
+        total_tickets: 5n, open_count: 5n, assigned_count: 0n, in_progress_count: 0n, on_hold_count: 0n,
+        resolved_count: 0n, closed_count: 0n, breached_count: 0n, at_risk_count: 0n,
+        priority_urgent_count: 0n, priority_high_count: 0n, priority_medium_count: 0n, priority_low_count: 0n,
+      };
       mockPrisma = {
-        ticket: {
-          count: jest.fn().mockResolvedValue(5),
-        },
+        $queryRaw: jest.fn().mockResolvedValue([dbRow]),
+        outboxEvent: { count: jest.fn().mockResolvedValue(0) },
       };
 
       service = new AnalyticsMetricsService(mockRedis, mockPrisma);
@@ -90,7 +108,74 @@ describe('Analytics & CQRS Module (Phase 4 Unit Tests)', () => {
     });
   });
 
-  describe('EventsGateway (Tenant Authentication & Isolation)', () => {
+  describe('AnalyticsMetricsService.reconcileTenant', () => {
+    let svc: AnalyticsMetricsService;
+    let redis: any;
+    let prisma: any;
+    const tid = 'tenant-reconcile';
+    const dbRow = {
+      total_tickets: 5n, open_count: 3n, assigned_count: 2n, in_progress_count: 0n, on_hold_count: 0n,
+      resolved_count: 0n, closed_count: 0n, breached_count: 0n, at_risk_count: 0n,
+      priority_urgent_count: 0n, priority_high_count: 0n, priority_medium_count: 5n, priority_low_count: 0n,
+    };
+    const inSyncHash = {
+      total_tickets: '5', open_count: '3', assigned_count: '2', in_progress_count: '0', on_hold_count: '0',
+      resolved_count: '0', closed_count: '0', breached_count: '0', at_risk_count: '0',
+      priority_urgent_count: '0', priority_high_count: '0', priority_medium_count: '5', priority_low_count: '0',
+    };
+
+    beforeEach(() => {
+      const chain: any = { hset: jest.fn().mockReturnThis(), expire: jest.fn().mockReturnThis(), exec: jest.fn().mockResolvedValue([]) };
+      redis = { exists: jest.fn().mockResolvedValue(1), hgetall: jest.fn(), multi: jest.fn().mockReturnValue(chain), chain };
+      prisma = { $queryRaw: jest.fn().mockResolvedValue([dbRow]), outboxEvent: { count: jest.fn().mockResolvedValue(0) } };
+      svc = new AnalyticsMetricsService(redis, prisma);
+    });
+
+    it('reports IN_SYNC and writes nothing when Redis matches PostgreSQL', async () => {
+      redis.hgetall.mockResolvedValue(inSyncHash);
+      const r = await svc.reconcileTenant(tid, { graceMs: 0 });
+      expect(r.status).toBe('IN_SYNC');
+      expect(redis.multi).not.toHaveBeenCalled();
+    });
+
+    it('repairs persistent drift (including negative values hidden by read-time clamping)', async () => {
+      redis.hgetall.mockResolvedValue({ ...inSyncHash, open_count: '-2', assigned_count: '7' });
+      const r = await svc.reconcileTenant(tid, { graceMs: 0 });
+      expect(r.status).toBe('REPAIRED');
+      expect(r.drift.open_count).toEqual({ redis: -2, db: 3 });
+      expect(r.drift.assigned_count).toEqual({ redis: 7, db: 2 });
+      expect(redis.chain.hset).toHaveBeenCalledWith(
+        `tenant:${tid}:metrics:live`,
+        expect.objectContaining({ open_count: '3', assigned_count: '2' }),
+      );
+    });
+
+    it('defers while the tenant still has unrelayed outbox events', async () => {
+      redis.hgetall.mockResolvedValue({ ...inSyncHash, open_count: '9' });
+      prisma.outboxEvent.count.mockResolvedValue(3);
+      const r = await svc.reconcileTenant(tid, { graceMs: 0 });
+      expect(r.status).toBe('DEFERRED_IN_FLIGHT');
+      expect(redis.multi).not.toHaveBeenCalled();
+    });
+
+    it('does not overwrite drift that disappears during the grace period', async () => {
+      redis.hgetall
+        .mockResolvedValueOnce({ ...inSyncHash, open_count: '4' })
+        .mockResolvedValueOnce(inSyncHash);
+      const r = await svc.reconcileTenant(tid, { graceMs: 5 });
+      expect(r.status).toBe('IN_SYNC');
+      expect(redis.multi).not.toHaveBeenCalled();
+    });
+
+    it('rebuilds a missing key', async () => {
+      redis.exists.mockResolvedValue(0);
+      const r = await svc.reconcileTenant(tid, { graceMs: 0 });
+      expect(r.status).toBe('REBUILT_MISSING');
+      expect(redis.chain.hset).toHaveBeenCalled();
+    });
+  });
+
+    describe('EventsGateway (Tenant Authentication & Isolation)', () => {
     let gateway: EventsGateway;
     let mockClient: any;
     let mockServer: any;

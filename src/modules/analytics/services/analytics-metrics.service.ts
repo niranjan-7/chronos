@@ -3,7 +3,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../../common/database/redis.provider';
 import { PrismaService } from '../../../common/database/prisma.service';
-import { TicketPriority, TicketStatus } from '@prisma/client';
+import { OutboxStatus } from '@prisma/client';
 
 export interface LiveMetricsDto {
   tenantId: string;
@@ -26,6 +26,30 @@ export interface LiveMetricsDto {
     medium: number;
     low: number;
   };
+}
+
+export const METRIC_FIELDS = [
+  'total_tickets',
+  'open_count',
+  'assigned_count',
+  'in_progress_count',
+  'on_hold_count',
+  'resolved_count',
+  'closed_count',
+  'breached_count',
+  'at_risk_count',
+  'priority_urgent_count',
+  'priority_high_count',
+  'priority_medium_count',
+  'priority_low_count',
+] as const;
+export type MetricField = (typeof METRIC_FIELDS)[number];
+export type MetricDrift = Partial<Record<MetricField, { redis: number; db: number }>>;
+
+export interface ReconcileResult {
+  tenantId: string;
+  status: 'IN_SYNC' | 'REPAIRED' | 'DEFERRED_IN_FLIGHT' | 'REBUILT_MISSING';
+  drift: MetricDrift;
 }
 
 @Injectable()
@@ -108,47 +132,120 @@ export class AnalyticsMetricsService {
   }
 
   /**
+   * Counts every tenant metric from PostgreSQL in ONE statement (one MVCC snapshot), so the numbers are
+   * mutually consistent. This is the source of truth the Redis hash is reconciled against.
+   */
+  async computeDbMetrics(tenantId: string): Promise<Record<MetricField, number>> {
+    const rows = await this.prisma.$queryRaw<Record<MetricField, bigint | number>[]>`
+      SELECT
+        COUNT(*)                                                         AS total_tickets,
+        COUNT(*) FILTER (WHERE status = 'OPEN')                          AS open_count,
+        COUNT(*) FILTER (WHERE status = 'ASSIGNED')                      AS assigned_count,
+        COUNT(*) FILTER (WHERE status = 'IN_PROGRESS')                   AS in_progress_count,
+        COUNT(*) FILTER (WHERE status = 'ON_HOLD')                       AS on_hold_count,
+        COUNT(*) FILTER (WHERE status = 'RESOLVED')                      AS resolved_count,
+        COUNT(*) FILTER (WHERE status = 'CLOSED')                        AS closed_count,
+        COUNT(*) FILTER (WHERE is_breached)                              AS breached_count,
+        COUNT(*) FILTER (WHERE is_warning_sent AND status NOT IN ('RESOLVED', 'CLOSED')) AS at_risk_count,
+        COUNT(*) FILTER (WHERE priority = 'URGENT')                      AS priority_urgent_count,
+        COUNT(*) FILTER (WHERE priority = 'HIGH')                        AS priority_high_count,
+        COUNT(*) FILTER (WHERE priority = 'MEDIUM')                      AS priority_medium_count,
+        COUNT(*) FILTER (WHERE priority = 'LOW')                         AS priority_low_count
+      FROM tickets
+      WHERE tenant_id = ${tenantId}::uuid;
+    `;
+    const row = rows[0];
+    const out = {} as Record<MetricField, number>;
+    for (const f of METRIC_FIELDS) out[f] = Number(row?.[f] ?? 0);
+    return out;
+  }
+
+  /** Compares the raw (unclamped) Redis hash with PostgreSQL. Missing fields count as 0. */
+  async detectDrift(tenantId: string): Promise<MetricDrift> {
+    const [raw, db] = await Promise.all([
+      this.redis.hgetall(this.getRedisKey(tenantId)),
+      this.computeDbMetrics(tenantId),
+    ]);
+    const drift: MetricDrift = {};
+    for (const f of METRIC_FIELDS) {
+      const redisVal = parseInt(raw?.[f] ?? '0', 10) || 0;
+      if (redisVal !== db[f]) drift[f] = { redis: redisVal, db: db[f] };
+    }
+    return drift;
+  }
+
+  /**
+   * Heals drift between the HINCRBY-maintained Redis hash and PostgreSQL.
+   *
+   * Incremental counters can be applied twice, lost, or skipped, so this periodically recounts. Two guards
+   * keep the repair from racing with in-flight events (which would itself introduce drift):
+   *  1. skip while the tenant still has unrelayed outbox events (their deltas have not been applied yet);
+   *  2. require the drift to persist after a short grace period before overwriting.
+   */
+  async reconcileTenant(
+    tenantId: string,
+    opts: { graceMs?: number } = {},
+  ): Promise<ReconcileResult> {
+    const graceMs = opts.graceMs ?? 1500;
+
+    const exists = await this.redis.exists(this.getRedisKey(tenantId));
+    if (!exists) {
+      await this.rebuildLiveMetrics(tenantId);
+      return { tenantId, status: 'REBUILT_MISSING', drift: {} };
+    }
+
+    const first = await this.detectDrift(tenantId);
+    if (Object.keys(first).length === 0) {
+      return { tenantId, status: 'IN_SYNC', drift: {} };
+    }
+
+    const inFlight = await this.prisma.outboxEvent.count({
+      where: { tenantId, status: { in: [OutboxStatus.PENDING, OutboxStatus.PROCESSING] } },
+    });
+    if (inFlight > 0) {
+      return { tenantId, status: 'DEFERRED_IN_FLIGHT', drift: first };
+    }
+
+    if (graceMs > 0) await new Promise((r) => setTimeout(r, graceMs));
+    const second = await this.detectDrift(tenantId);
+    if (Object.keys(second).length === 0) {
+      return { tenantId, status: 'IN_SYNC', drift: {} }; // transient: events were just being applied
+    }
+    const stillPending = await this.prisma.outboxEvent.count({
+      where: { tenantId, status: { in: [OutboxStatus.PENDING, OutboxStatus.PROCESSING] } },
+    });
+    if (stillPending > 0) {
+      return { tenantId, status: 'DEFERRED_IN_FLIGHT', drift: second };
+    }
+
+    await this.rebuildLiveMetrics(tenantId);
+    this.logger.warn(
+      `[MetricsReconcile] Repaired drift for tenant ${tenantId}: ${JSON.stringify(second)}`,
+    );
+    return { tenantId, status: 'REPAIRED', drift: second };
+  }
+
+  /**
    * Cache-rebuild fallback service when Redis key misses.
    * Scans PostgreSQL within tenant boundary, populates Redis Hash, and returns fresh metrics.
    */
   async rebuildLiveMetrics(tenantId: string): Promise<LiveMetricsDto> {
     this.logger.log(`Rebuilding live pre-aggregated Redis metrics for tenant ${tenantId}`);
 
-    const [
-      totalTickets,
-      openCount,
-      assignedCount,
-      inProgressCount,
-      onHoldCount,
-      resolvedCount,
-      closedCount,
-      breachedCount,
-      atRiskCount,
-      urgentCount,
-      highCount,
-      mediumCount,
-      lowCount,
-    ] = await Promise.all([
-      this.prisma.ticket.count({ where: { tenantId } }),
-      this.prisma.ticket.count({ where: { tenantId, status: TicketStatus.OPEN } }),
-      this.prisma.ticket.count({ where: { tenantId, status: TicketStatus.ASSIGNED } }),
-      this.prisma.ticket.count({ where: { tenantId, status: TicketStatus.IN_PROGRESS } }),
-      this.prisma.ticket.count({ where: { tenantId, status: TicketStatus.ON_HOLD } }),
-      this.prisma.ticket.count({ where: { tenantId, status: TicketStatus.RESOLVED } }),
-      this.prisma.ticket.count({ where: { tenantId, status: TicketStatus.CLOSED } }),
-      this.prisma.ticket.count({ where: { tenantId, isBreached: true } }),
-      this.prisma.ticket.count({
-        where: {
-          tenantId,
-          isWarningSent: true,
-          status: { notIn: [TicketStatus.RESOLVED, TicketStatus.CLOSED] },
-        },
-      }),
-      this.prisma.ticket.count({ where: { tenantId, priority: TicketPriority.URGENT } }),
-      this.prisma.ticket.count({ where: { tenantId, priority: TicketPriority.HIGH } }),
-      this.prisma.ticket.count({ where: { tenantId, priority: TicketPriority.MEDIUM } }),
-      this.prisma.ticket.count({ where: { tenantId, priority: TicketPriority.LOW } }),
-    ]);
+    const m = await this.computeDbMetrics(tenantId);
+    const totalTickets = m.total_tickets;
+    const openCount = m.open_count;
+    const assignedCount = m.assigned_count;
+    const inProgressCount = m.in_progress_count;
+    const onHoldCount = m.on_hold_count;
+    const resolvedCount = m.resolved_count;
+    const closedCount = m.closed_count;
+    const breachedCount = m.breached_count;
+    const atRiskCount = m.at_risk_count;
+    const urgentCount = m.priority_urgent_count;
+    const highCount = m.priority_high_count;
+    const mediumCount = m.priority_medium_count;
+    const lowCount = m.priority_low_count;
 
     const hashPayload: Record<string, string> = {
       total_tickets: totalTickets.toString(),
@@ -168,9 +265,8 @@ export class AnalyticsMetricsService {
     };
 
     const key = this.getRedisKey(tenantId);
-    await this.redis.hset(key, hashPayload);
-    // Set 7-day TTL on hash to prevent stale orphan accumulation
-    await this.redis.expire(key, 7 * 24 * 3600);
+    // Atomic write (MULTI): readers never see a half-rebuilt hash. TTL prevents stale orphan accumulation.
+    await this.redis.multi().hset(key, hashPayload).expire(key, 7 * 24 * 3600).exec();
 
     return {
       tenantId,

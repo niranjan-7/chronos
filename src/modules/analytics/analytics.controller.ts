@@ -12,6 +12,7 @@ import { AnalyticsService } from './analytics.service';
 import { AnalyticsMetricsService } from './services/analytics-metrics.service';
 import { WebhookDispatcherService } from './services/webhook-dispatcher.service';
 import { CreateWebhookSubscriptionDto } from './dto/create-webhook-subscription.dto';
+import { ADMIN_ROLES, Roles } from '../../common/decorators/roles.decorator';
 import { CurrentTenant } from '../../common/decorators/current-tenant.decorator';
 
 @Controller('analytics')
@@ -34,6 +35,16 @@ export class AnalyticsController {
       return cached;
     }
     return this.metricsService.rebuildLiveMetrics(tenantId);
+  }
+
+  /**
+   * Admin: compare this tenant's live Redis metrics with PostgreSQL and repair any drift.
+   */
+  @Post('dashboard/reconcile')
+  @Roles(...ADMIN_ROLES)
+  @HttpCode(HttpStatus.OK)
+  async reconcileDashboard(@CurrentTenant() tenantId: string) {
+    return this.metricsService.reconcileTenant(tenantId);
   }
 
   @Get('overview')
