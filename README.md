@@ -390,6 +390,22 @@ npx prisma db push
 ```
 
 
+### Browser end-to-end tests (Playwright)
+
+`npm run e2e` drives the mission-control UI in a real browser against the real API: tenant/persona switching and
+isolation, claiming, the full ticket state machine in the lifecycle drawer, the live war-room, and the admin pages.
+
+```bash
+E2E_CHANNEL=chrome npm run e2e     # use your installed Chrome ("msedge" also works); no browser download
+npm run e2e:install                # or download Playwright's own Chromium once
+npm run e2e:report                 # open the HTML report after a CI-style run
+```
+
+The run is isolated from your development environment: its own ports (API 3100, web 3101), a throwaway database
+(`chronos_e2e`, dropped and recreated with the demo seed every run), its own Redis on port 6390, a private compiled
+API (`dist-e2e`) and Next build (`.next-e2e`). It needs a reachable Postgres superuser (`DATABASE_URL`) and `redis-server`
+on your PATH; set `E2E_EXTERNAL_REDIS=1` (plus `E2E_REDIS_PORT` / `E2E_REDIS_PASSWORD`) to use an existing Redis instead.
+
 ### Bootstrapping a fresh deployment (platform admin)
 
 Every route needs an existing user, so the very first administrator is created from the command line, as the

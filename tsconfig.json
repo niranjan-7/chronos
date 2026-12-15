@@ -23,5 +23,5 @@
       "@modules/*": ["src/modules/*"]
     }
   },
-  "exclude": ["node_modules", "dist", "chronos-web"]
+  "exclude": ["node_modules", "dist", "dist-e2e", "chronos-web", "e2e", "playwright.config.ts"]
 }

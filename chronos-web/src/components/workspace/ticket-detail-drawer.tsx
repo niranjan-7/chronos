@@ -1,6 +1,9 @@
 'use client';
 
 import React from 'react';
+import { useQuery } from '@tanstack/react-query';
+import { fetchTicketAuditLogs } from '../../lib/api-client';
+import { useTenantStore } from '../../stores/tenant-store';
 import { Ticket, TicketStatus } from '../../types/telemetry';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
@@ -28,6 +31,14 @@ export function TicketDetailDrawer({
   onTransition,
   isTransitioning = false,
 }: TicketDetailDrawerProps) {
+  const token = useTenantStore((s) => s.token);
+  // The real, immutable trail from the API. It is re-read whenever the ticket changes (status/updatedAt).
+  const { data: auditLogs, isLoading: auditLoading, isError: auditError } = useQuery({
+    queryKey: ['ticketAudit', ticket?.id, ticket?.status, ticket?.updatedAt],
+    queryFn: () => fetchTicketAuditLogs(ticket!.id, ticket!.status),
+    enabled: !!ticket && !!token,
+  });
+
   if (!ticket) return null;
 
   // State Machine Validity Logic
@@ -97,45 +108,6 @@ export function TicketDetailDrawer({
   };
 
   const rules = getTransitionRules(ticket.status);
-
-  // Generate fallback sample audit logs if not provided by backend
-  const auditLogs = ticket.auditLogs || [
-    {
-      id: `log-sample-1`,
-      ticketId: ticket.id,
-      tenantId: ticket.tenantId,
-      actorId: ticket.assignedAgentId || '00000000-0000-0000-0000-000000000001',
-      previousStatus: ticket.status === 'ON_HOLD' ? 'IN_PROGRESS' : 'ASSIGNED',
-      newStatus: ticket.status,
-      reason:
-        ticket.status === 'ON_HOLD'
-          ? 'SLA Frozen: Awaiting customer reproduction packet trace'
-          : ticket.status === 'IN_PROGRESS'
-          ? 'Agent initiated active troubleshooting'
-          : 'Ticket claimed via atomic SKIP LOCKED query',
-      slaRemainingMs: ticket.remainingSlaMs ?? 1420000,
-      createdAt: ticket.updatedAt || new Date().toISOString(),
-    },
-    {
-      id: `log-sample-2`,
-      ticketId: ticket.id,
-      tenantId: ticket.tenantId,
-      actorId: '00000000-0000-0000-0000-000000000002',
-      previousStatus: 'OPEN',
-      newStatus: 'ASSIGNED',
-      reason: 'Auto push-routed to agent with matching skill proficiency (voice_webrtc)',
-      createdAt: ticket.createdAt || new Date(Date.now() - 3600000).toISOString(),
-    },
-    {
-      id: `log-sample-3`,
-      ticketId: ticket.id,
-      tenantId: ticket.tenantId,
-      previousStatus: null,
-      newStatus: 'OPEN',
-      reason: 'Ticket created via transactional outbox dual-write transaction',
-      createdAt: ticket.createdAt || new Date(Date.now() - 3600000).toISOString(),
-    },
-  ];
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-950/70 backdrop-blur-sm animate-in fade-in-0 duration-200">
@@ -300,7 +272,13 @@ export function TicketDetailDrawer({
 
           {/* Immutable Audit Log Timeline */}
           <div className="pt-2">
-            <AuditLogTimeline logs={auditLogs} ticketNumber={ticket.ticketNumber} />
+            {auditLoading ? (
+              <div className="py-8 text-center text-xs text-slate-500 font-mono">Loading audit trail...</div>
+            ) : auditError ? (
+              <div className="py-8 text-center text-xs text-rose-400 font-mono">Could not load the audit trail.</div>
+            ) : (
+              <AuditLogTimeline logs={auditLogs ?? []} ticketNumber={ticket.ticketNumber} />
+            )}
           </div>
         </div>
       </div>

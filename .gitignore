@@ -37,3 +37,9 @@ prisma/migrations
 chronos-web/node_modules
 chronos-web/.next
 chronos-web/out
+
+# Playwright / e2e
+/dist-e2e
+/playwright-report
+/test-results
+chronos-web/.next-e2e

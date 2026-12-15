@@ -1,4 +1,4 @@
 {
   "extends": "./tsconfig.json",
-  "exclude": ["node_modules", "test", "dist", "**/*spec.ts", "chronos-web"]
+  "exclude": ["node_modules", "test", "dist", "**/*spec.ts", "chronos-web", "e2e", "playwright.config.ts", "dist-e2e"]
 }

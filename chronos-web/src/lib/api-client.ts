@@ -1,5 +1,5 @@
 import axios, { AxiosInstance } from 'axios';
-import { LiveDashboardMetrics, Ticket, TicketStatus } from '../types/telemetry';
+import { LiveDashboardMetrics, Ticket, TicketAuditLog, TicketStatus } from '../types/telemetry';
 
 const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
 
@@ -129,4 +129,58 @@ export async function replayAllEndpointDlq(endpointId: string): Promise<Record<s
 export async function resetCircuitBreaker(endpointId: string): Promise<Record<string, unknown>> {
   const { data } = await apiClient.post<Record<string, unknown>>(`/webhooks/endpoints/${endpointId}/circuit/reset`);
   return data;
+}
+
+// Immutable audit trail (real entries from PostgreSQL, newest first)
+interface RawAuditLog {
+  id: string;
+  ticketId: string;
+  tenantId: string;
+  actorId?: string | null;
+  action: string;
+  // transitions store { status: { from, to }, reason }; ticket creation stores { status: 'OPEN', ... }
+  changes?: {
+    status?: string | { from?: string | null; to?: string };
+    reason?: string;
+    newRemainingSlaMs?: number;
+    remainingSlaMs?: number;
+  } | null;
+  createdAt: string;
+}
+
+const DEFAULT_REASON: Record<string, string> = {
+  TICKET_CREATED: 'Ticket created',
+  TICKET_CLAIMED_NEXT: 'Claimed from the queue by an agent',
+  TICKET_CLAIMED_SPECIFIC: 'Claimed by an agent',
+  SLA_PAUSED: 'SLA frozen (ticket on hold)',
+  SLA_RESUMED: 'SLA resumed',
+};
+
+/** Maps backend audit rows to timeline entries; rows that record no status change or SLA event are skipped. */
+export function toTimelineEntries(rows: RawAuditLog[], currentStatus: TicketStatus): TicketAuditLog[] {
+  const entries: TicketAuditLog[] = [];
+  for (const row of rows) {
+    const st = row.changes?.status;
+    const to = (typeof st === 'string' ? st : st?.to) as TicketStatus | undefined;
+    const from = (typeof st === 'object' && st ? st.from ?? null : null) as TicketStatus | null;
+    const isSla = row.action === 'SLA_PAUSED' || row.action === 'SLA_RESUMED';
+    if (!to && !isSla) continue;
+    entries.push({
+      id: row.id,
+      ticketId: row.ticketId,
+      tenantId: row.tenantId,
+      actorId: row.actorId ?? null,
+      previousStatus: from,
+      newStatus: to ?? currentStatus,
+      reason: row.changes?.reason ?? DEFAULT_REASON[row.action] ?? null,
+      slaRemainingMs: row.changes?.newRemainingSlaMs ?? row.changes?.remainingSlaMs ?? null,
+      createdAt: row.createdAt,
+    });
+  }
+  return entries;
+}
+
+export async function fetchTicketAuditLogs(ticketId: string, currentStatus: TicketStatus): Promise<TicketAuditLog[]> {
+  const { data } = await apiClient.get<RawAuditLog[]>(`/tickets/${ticketId}/audit-logs`);
+  return toTimelineEntries(Array.isArray(data) ? data : [], currentStatus);
 }

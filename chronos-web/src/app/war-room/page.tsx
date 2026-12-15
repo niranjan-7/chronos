@@ -21,8 +21,12 @@ import {
 } from 'lucide-react';
 import { LiveDashboardMetrics, Ticket, TicketPriority } from '../../types/telemetry';
 
+const NO_TICKETS: Ticket[] = [];
+
 export default function WarRoomPage() {
   const activeTenant = useTenantStore((s) => s.activeTenant);
+  // requests need the server-issued token, which arrives shortly after the first render
+  const token = useTenantStore((s) => s.token);
   const [breachToasts, setBreachToasts] = useState<BreachToastNotification[]>([]);
   const [filterPriority, setFilterPriority] = useState<string>('ALL');
 
@@ -34,139 +38,16 @@ export default function WarRoomPage() {
   } = useQuery<LiveDashboardMetrics>({
     queryKey: ['liveDashboardMetrics', activeTenant.id],
     queryFn: fetchLiveDashboardMetrics,
-    initialData: {
-      tenantId: activeTenant.id,
-      source: 'REDIS_PRE_AGGREGATED',
-      cachedAt: new Date().toISOString(),
-      summary: {
-        totalTickets: 28,
-        openCount: 16,
-        assignedCount: 6,
-        inProgressCount: 7,
-        onHoldCount: 3,
-        resolvedCount: 42,
-        closedCount: 120,
-        breachedCount: 1,
-        atRiskCount: 4,
-      },
-      priorities: {
-        urgent: 3,
-        high: 8,
-        medium: 12,
-        low: 5,
-      },
-    },
+    // no fabricated placeholder numbers: the cards show zeros until the real CQRS read arrives
+    enabled: !!token,
     refetchInterval: 30000,
   });
 
-  // 2. Active Tickets Grid for Millisecond Countdown Matrix
-  const initialActiveTickets: Ticket[] = [
-    {
-      id: 'tck-urg-1',
-      tenantId: activeTenant.id,
-      ticketNumber: 'TCK-001099',
-      title: 'WebRTC Signaling Socket Timeout Under Spike Load',
-      description: 'Signaling server dropped 12% of inbound WebRTC ICE handshake requests.',
-      priority: 'URGENT',
-      status: 'IN_PROGRESS',
-      assignedAgentId: '00000000-0000-0000-0000-000000000002',
-      assignedAgent: {
-        id: '00000000-0000-0000-0000-000000000002',
-        name: 'Sarah Chen',
-        email: 'sarah.chen@acme.corp',
-      },
-      requiredSkills: ['voice_webrtc', 'messaging_a2p'],
-      isBreached: false,
-      isWarningSent: true,
-      targetBreachAt: new Date(Date.now() + 14 * 60 * 1000 + 22 * 1000).toISOString(), // 14m 22s remaining (>=80% warning)
-      createdAt: new Date(Date.now() - 48 * 60 * 1000).toISOString(), // 48m ago out of 60m
-      updatedAt: new Date().toISOString(),
-    },
-    {
-      id: 'tck-brc-1',
-      tenantId: activeTenant.id,
-      ticketNumber: 'TCK-001088',
-      title: 'A2P SMS Gateway Carrier Queue Backlog (Exceeded SLA)',
-      description: 'Carrier network congestion caused OTP delivery latency to exceed 100% threshold.',
-      priority: 'URGENT',
-      status: 'IN_PROGRESS',
-      assignedAgentId: '00000000-0000-0000-0000-000000000003',
-      assignedAgent: {
-        id: '00000000-0000-0000-0000-000000000003',
-        name: 'David Kim',
-        email: 'david.kim@acme.corp',
-      },
-      requiredSkills: ['messaging_a2p'],
-      isBreached: true,
-      isWarningSent: true,
-      targetBreachAt: new Date(Date.now() - 5 * 60 * 1000).toISOString(), // Overdue by 5m
-      createdAt: new Date(Date.now() - 65 * 60 * 1000).toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-    {
-      id: 'tck-hld-1',
-      tenantId: activeTenant.id,
-      ticketNumber: 'TCK-001077',
-      title: 'Stripe Webhook Signature Verification Discrepancy',
-      description: 'Frozen while waiting for tenant security team to rotate HMAC signing secret.',
-      priority: 'HIGH',
-      status: 'ON_HOLD',
-      assignedAgentId: '00000000-0000-0000-0000-000000000002',
-      assignedAgent: {
-        id: '00000000-0000-0000-0000-000000000002',
-        name: 'Sarah Chen',
-        email: 'sarah.chen@acme.corp',
-      },
-      requiredSkills: ['rest_api', 'billing'],
-      isBreached: false,
-      isWarningSent: false,
-      remainingSlaMs: 7820000, // Frozen at ~2h 10m
-      createdAt: new Date(Date.now() - 110 * 60 * 1000).toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-    {
-      id: 'tck-on-track-1',
-      tenantId: activeTenant.id,
-      ticketNumber: 'TCK-001066',
-      title: 'REST API Rate Limit Headers Missing on Batch Ingestion',
-      description: 'Customers requesting X-RateLimit-Reset headers on high-throughput bulk endpoints.',
-      priority: 'MEDIUM',
-      status: 'IN_PROGRESS',
-      assignedAgentId: '00000000-0000-0000-0000-000000000003',
-      assignedAgent: {
-        id: '00000000-0000-0000-0000-000000000003',
-        name: 'David Kim',
-        email: 'david.kim@acme.corp',
-      },
-      requiredSkills: ['rest_api'],
-      isBreached: false,
-      isWarningSent: false,
-      targetBreachAt: new Date(Date.now() + 8 * 3600 * 1000).toISOString(), // 8 hours remaining
-      createdAt: new Date(Date.now() - 2 * 3600 * 1000).toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-    {
-      id: 'tck-open-queue-1',
-      tenantId: activeTenant.id,
-      ticketNumber: 'TCK-001055',
-      title: 'Inbound Call Routing Audio Transcoding Delay',
-      description: 'Audio packets delayed when converting Opus codecs to G.711u.',
-      priority: 'HIGH',
-      status: 'OPEN',
-      assignedAgentId: null,
-      requiredSkills: ['voice_webrtc'],
-      isBreached: false,
-      isWarningSent: false,
-      targetBreachAt: new Date(Date.now() + 2 * 3600 * 1000 + 40 * 60 * 1000).toISOString(),
-      createdAt: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
-      updatedAt: new Date().toISOString(),
-    },
-  ];
-
-  const { data: tickets = initialActiveTickets } = useQuery<Ticket[]>({
+  // 2. Active Tickets Grid for Millisecond Countdown Matrix (real tickets only)
+  const { data: tickets = NO_TICKETS } = useQuery<Ticket[]>({
     queryKey: ['tickets', activeTenant.id],
     queryFn: () => fetchTickets(),
-    initialData: initialActiveTickets,
+    enabled: !!token,
   });
 
   // Handle SLA Breach callback from <SlaCountdownTimer />

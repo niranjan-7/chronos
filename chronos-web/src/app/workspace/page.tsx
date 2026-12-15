@@ -19,137 +19,19 @@ import {
 import { Ticket, TicketStatus } from '../../types/telemetry';
 import { AgentStatus } from '../../types/tenant';
 
+const NO_TICKETS: Ticket[] = [];
+
 export default function WorkspacePage() {
   const queryClient = useQueryClient();
-  const { activeTenant, activePersona, setAgentStatus } = useTenantStore();
+  const { activeTenant, activePersona, setAgentStatus, token } = useTenantStore();
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [claimError, setClaimError] = useState<string | null>(null);
 
-  // Initial mock tickets with rich lifecycle details
-  const initialTickets: Ticket[] = [
-    {
-      id: 'tck-sample-1',
-      tenantId: activeTenant.id,
-      ticketNumber: 'TCK-001042',
-      title: 'WebRTC Audio Stream Packet Loss Under Heavy Load',
-      description: 'Customer reporting intermittent packet loss on European signaling servers during conference bridges.',
-      priority: 'URGENT',
-      status: 'IN_PROGRESS',
-      assignedAgentId: activePersona.id,
-      assignedAgent: {
-        id: activePersona.id,
-        name: activePersona.name,
-        email: activePersona.email,
-      },
-      requiredSkills: ['voice_webrtc', 'messaging_a2p'],
-      isBreached: false,
-      isWarningSent: true,
-      targetBreachAt: new Date(Date.now() + 18 * 60 * 1000).toISOString(),
-      remainingSlaMs: 1080000,
-      createdAt: new Date(Date.now() - 42 * 60 * 1000).toISOString(),
-      updatedAt: new Date().toISOString(),
-      auditLogs: [
-        {
-          id: 'log-1',
-          ticketId: 'tck-sample-1',
-          tenantId: activeTenant.id,
-          actorId: activePersona.id,
-          previousStatus: 'ASSIGNED',
-          newStatus: 'IN_PROGRESS',
-          reason: 'Agent Sarah Chen initiated debugging on signaling relay node',
-          createdAt: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
-        },
-        {
-          id: 'log-2',
-          ticketId: 'tck-sample-1',
-          tenantId: activeTenant.id,
-          actorId: 'system-router',
-          previousStatus: 'OPEN',
-          newStatus: 'ASSIGNED',
-          reason: 'Auto push-routed to Sarah Chen based on voice_webrtc proficiency level 5',
-          createdAt: new Date(Date.now() - 35 * 60 * 1000).toISOString(),
-        },
-        {
-          id: 'log-3',
-          ticketId: 'tck-sample-1',
-          tenantId: activeTenant.id,
-          actorId: 'customer-api',
-          previousStatus: null,
-          newStatus: 'OPEN',
-          reason: 'Ticket created via transactional outbox dual-write transaction',
-          createdAt: new Date(Date.now() - 42 * 60 * 1000).toISOString(),
-        },
-      ],
-    },
-    {
-      id: 'tck-sample-2',
-      tenantId: activeTenant.id,
-      ticketNumber: 'TCK-001043',
-      title: 'A2P SMS Delivery Delay via Tier-1 Aggregator',
-      description: 'Outbound OTP messages queued for >45s during morning spike in NA region.',
-      priority: 'HIGH',
-      status: 'OPEN',
-      assignedAgentId: null,
-      requiredSkills: ['messaging_a2p'],
-      isBreached: false,
-      isWarningSent: false,
-      targetBreachAt: new Date(Date.now() + 120 * 60 * 1000).toISOString(),
-      remainingSlaMs: 7200000,
-      createdAt: new Date(Date.now() - 15 * 60 * 1000).toISOString(),
-      updatedAt: new Date().toISOString(),
-      auditLogs: [
-        {
-          id: 'log-4',
-          ticketId: 'tck-sample-2',
-          tenantId: activeTenant.id,
-          actorId: 'customer-api',
-          previousStatus: null,
-          newStatus: 'OPEN',
-          reason: 'Ticket ingested into pull queue pool',
-          createdAt: new Date(Date.now() - 15 * 60 * 1000).toISOString(),
-        },
-      ],
-    },
-    {
-      id: 'tck-sample-3',
-      tenantId: activeTenant.id,
-      ticketNumber: 'TCK-001044',
-      title: 'Billing Webhook Duplicate Invoicing Webhook Trigger',
-      description: 'Stripe webhook receiver processing duplicate events on retry.',
-      priority: 'MEDIUM',
-      status: 'ON_HOLD',
-      assignedAgentId: activePersona.id,
-      assignedAgent: {
-        id: activePersona.id,
-        name: activePersona.name,
-        email: activePersona.email,
-      },
-      requiredSkills: ['billing', 'rest_api'],
-      isBreached: false,
-      isWarningSent: false,
-      remainingSlaMs: 12000000,
-      createdAt: new Date(Date.now() - 7200000).toISOString(),
-      updatedAt: new Date().toISOString(),
-      auditLogs: [
-        {
-          id: 'log-5',
-          ticketId: 'tck-sample-3',
-          tenantId: activeTenant.id,
-          actorId: activePersona.id,
-          previousStatus: 'IN_PROGRESS',
-          newStatus: 'ON_HOLD',
-          reason: 'SLA Paused: Awaiting customer merchant account webhook secrets',
-          slaRemainingMs: 12000000,
-          createdAt: new Date(Date.now() - 30 * 60 * 1000).toISOString(),
-        },
-      ],
-    },
-  ];
-
-  const { data: tickets = initialTickets } = useQuery<Ticket[]>({
+  // real tickets only: no seeded demo data (it used to be fresh for 5s, so users saw fake tickets)
+  const { data: tickets = NO_TICKETS, isLoading: ticketsLoading } = useQuery<Ticket[]>({
     queryKey: ['tickets', activeTenant.id],
     queryFn: () => fetchTickets(),
-    initialData: initialTickets,
+    enabled: !!token,
   });
 
   // Atomic Claim Mutation
@@ -382,7 +264,9 @@ export default function WorkspacePage() {
             <CardContent className="pt-4">
               {myTickets.length === 0 ? (
                 <div className="py-12 text-center text-xs text-slate-500 font-mono">
-                  No tickets currently assigned. Click &quot;Claim Next High-Priority Ticket&quot; above.
+                  {ticketsLoading
+                    ? 'Loading your tickets...'
+                    : 'No tickets currently assigned. Click "Claim Next High-Priority Ticket" above.'}
                 </div>
               ) : (
                 <div className="space-y-3">
@@ -475,7 +359,7 @@ export default function WorkspacePage() {
             <CardContent className="pt-4">
               {unassignedTickets.length === 0 ? (
                 <div className="py-12 text-center text-xs text-slate-500 font-mono">
-                  No unassigned tickets in queue pool.
+                  {ticketsLoading ? 'Loading the queue...' : 'No unassigned tickets in queue pool.'}
                 </div>
               ) : (
                 <div className="space-y-3">
