@@ -1,8 +1,9 @@
 import { Injectable, Logger, OnModuleInit, UnauthorizedException } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import * as jwt from 'jsonwebtoken';
-import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'crypto';
+import { scrypt as scryptCb, timingSafeEqual } from 'crypto';
 import { promisify } from 'util';
+import { hashPassword as hashPasswordUtil } from './password.util';
 import { PrismaService, runAsSystem, runInTenant } from '../../common/database/prisma.service';
 
 const scrypt = promisify(scryptCb) as (
@@ -99,10 +100,8 @@ export class AuthService implements OnModuleInit {
     }
   }
 
-  async hashPassword(password: string): Promise<string> {
-    const salt = randomBytes(16);
-    const key = await scrypt(password, salt, 64);
-    return `scrypt$${salt.toString('hex')}$${key.toString('hex')}`;
+  hashPassword(password: string): Promise<string> {
+    return hashPasswordUtil(password);
   }
 
   private async verifyPassword(password: string, stored: string | null): Promise<boolean> {

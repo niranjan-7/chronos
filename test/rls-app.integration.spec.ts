@@ -255,8 +255,18 @@ describe('Application under Row-Level Security', () => {
       });
       const sys = await tokenFor(tenantA, sysUser);
       const slug = `rlsapp-new-${run}`;
-      const created = await call('/tenants', { method: 'POST', token: sys, body: { name: 'New Co', slug } });
+      const created = await call('/tenants', {
+        method: 'POST',
+        token: sys,
+        body: { name: 'New Co', slug, admin: { email: `boss-${run}@new.test`, name: 'Boss', password: 'boss-password-1234' } },
+      });
       expect(created.status).toBe(201);
+      // the new tenant's admin can sign in (user insert + login-by-slug both work under RLS)
+      const signIn = await call('/auth/login', {
+        method: 'POST',
+        body: { tenantSlug: slug, email: `boss-${run}@new.test`, password: 'boss-password-1234' },
+      });
+      expect(signIn.status).toBe(200);
       const list = (await (await call('/tenants', { token: sys })).json()) as any[];
       expect(list.length).toBeGreaterThanOrEqual(3);
       await owner.tenant.deleteMany({ where: { slug } });

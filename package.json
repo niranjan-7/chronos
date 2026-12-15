@@ -19,6 +19,7 @@
     "prisma:studio": "prisma studio",
     "prisma:seed": "ts-node prisma/seed.ts",
     "db:rls": "ts-node scripts/rls-setup.ts",
+    "admin:create": "ts-node scripts/create-platform-admin.ts",
     "test": "jest",
     "test:integration": "jest --config ./test/jest-integration.json --forceExit",
     "test:watch": "jest --watch",

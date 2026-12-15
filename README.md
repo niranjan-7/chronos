@@ -390,6 +390,31 @@ npx prisma db push
 ```
 
 
+### Bootstrapping a fresh deployment (platform admin)
+
+Every route needs an existing user, so the very first administrator is created from the command line, as the
+schema owner (not the restricted RLS role):
+
+```bash
+# password from the environment keeps it out of shell history; omit it to have one generated and printed once
+PLATFORM_ADMIN_PASSWORD='<at least 12 characters>' npm run admin:create -- --email ops@example.com --name "Ops"
+# add --reset-password to rotate an existing platform admin's password
+```
+
+This creates the `platform` tenant and a `SYSTEM` user in it. Then:
+
+1. `POST /auth/login` with `{ "tenantSlug": "platform", "email": "ops@example.com", "password": "..." }`.
+2. `POST /tenants` with that token creates a customer tenant. Include `admin` to create its first administrator in the
+   same transaction, so the tenant is usable straight away:
+
+```json
+{ "name": "Acme", "slug": "acme",
+  "admin": { "email": "owner@acme.test", "name": "Owner", "password": "at-least-12-characters" } }
+```
+
+Only `SYSTEM` users can create or list tenants. `admin:create` never promotes an existing non-`SYSTEM` user, and
+passwords are stored as salted scrypt hashes and are never returned by the API.
+
 ### Row-Level Security (database-enforced tenant isolation)
 
 Application code already filters by `tenant_id`, but a single forgotten filter would leak data. With RLS, Postgres
