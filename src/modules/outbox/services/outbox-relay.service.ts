@@ -10,7 +10,7 @@ import { Queue } from 'bullmq';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Client } from 'pg';
 import { OutboxStatus, TicketStatus } from '@prisma/client';
-import { PrismaService } from '../../../common/database/prisma.service';
+import { PrismaService, rlsEnabled, runAsSystem } from '../../../common/database/prisma.service';
 import {
   CHRONOS_OUTBOX_CHANNEL,
   OUTBOX_BATCH_SIZE,
@@ -142,6 +142,11 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
    * Creates the partial index and PostgreSQL AFTER INSERT notification trigger.
    */
   async initDatabaseTrigger(): Promise<void> {
+    if (rlsEnabled()) {
+      // The restricted runtime role does not own the table; `npm run db:rls` created these objects.
+      this.logger.debug('RLS enabled: outbox indexes/trigger are provisioned by db:rls, skipping runtime DDL');
+      return;
+    }
     try {
       await this.prisma.$executeRawUnsafe(`
         CREATE INDEX IF NOT EXISTS idx_outbox_pending_partial
@@ -270,6 +275,11 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
    * 4. Updates PostgreSQL outbox rows to PUBLISHED
    */
   async processPendingEvents(): Promise<number> {
+    // Cross-tenant relay work: explicitly bypasses RLS (each event is then handled for its own tenant).
+    return runAsSystem(this.prisma, () => this.processPendingEventsImpl());
+  }
+
+  private async processPendingEventsImpl(): Promise<number> {
     if (this.isProcessing || this.isDestroyed) {
       return 0;
     }
@@ -437,6 +447,10 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
    * Delivery is at-least-once, so handlers must tolerate a replay of a reaped event.
    */
   async reapStuckEvents(timeoutMs: number = OUTBOX_PROCESSING_TIMEOUT_MS): Promise<number> {
+    return runAsSystem(this.prisma, () => this.reapStuckEventsImpl(timeoutMs));
+  }
+
+  private async reapStuckEventsImpl(timeoutMs: number): Promise<number> {
     const timeoutSecs = timeoutMs / 1000;
     const reaped = await this.prisma.$queryRaw<{ id: string }[]>`
       UPDATE outbox_events
@@ -463,6 +477,10 @@ export class OutboxRelayService implements OnModuleInit, OnModuleDestroy {
    * indexes) stay small. DEAD_LETTER rows are kept for operator inspection.
    */
   async purgePublishedEvents(retentionDays: number = OUTBOX_RETENTION_DAYS): Promise<number> {
+    return runAsSystem(this.prisma, () => this.purgePublishedEventsImpl(retentionDays));
+  }
+
+  private async purgePublishedEventsImpl(retentionDays: number): Promise<number> {
     let total = 0;
     for (let i = 0; i < 20; i++) {
       const deleted = await this.prisma.$executeRaw`

@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
-import { Prisma, Ticket, TicketPriority, TicketStatus } from '@prisma/client';
+import { Prisma, RoutingMode, Ticket, TicketPriority, TicketStatus } from '@prisma/client';
 import { ClaimResult, TicketsRepository } from './repositories/tickets.repository';
 import { CreateTicketDto } from './dto/create-ticket.dto';
 import { UpdateTicketDto } from './dto/update-ticket.dto';
@@ -96,6 +96,9 @@ export class TicketsService {
         priority: dto.priority ?? TicketPriority.MEDIUM,
         assignedAgentId: dto.assignedAgentId ?? null,
         slaPolicyId: dto.slaPolicyId ?? null,
+        // previously accepted by the DTO but dropped, so AUTO_PUSH tickets were never auto-routed
+        routingMode: dto.routingMode ?? RoutingMode.PULL_QUEUE,
+        requiredSkills: dto.requiredSkills ?? [],
         metadata: (dto.metadata as Prisma.InputJsonValue) ?? {},
         firstResponseDueAt,
         resolutionDueAt,

@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../../common/database/redis.provider';
-import { PrismaService } from '../../../common/database/prisma.service';
+import { PrismaService, runInTenant } from '../../../common/database/prisma.service';
 import { OutboxStatus } from '@prisma/client';
 
 export interface LiveMetricsDto {
@@ -136,7 +136,7 @@ export class AnalyticsMetricsService {
    * mutually consistent. This is the source of truth the Redis hash is reconciled against.
    */
   async computeDbMetrics(tenantId: string): Promise<Record<MetricField, number>> {
-    const rows = await this.prisma.$queryRaw<Record<MetricField, bigint | number>[]>`
+    const rows = await runInTenant(this.prisma, tenantId, () => this.prisma.$queryRaw<Record<MetricField, bigint | number>[]>`
       SELECT
         COUNT(*)                                                         AS total_tickets,
         COUNT(*) FILTER (WHERE status = 'OPEN')                          AS open_count,
@@ -153,11 +153,19 @@ export class AnalyticsMetricsService {
         COUNT(*) FILTER (WHERE priority = 'LOW')                         AS priority_low_count
       FROM tickets
       WHERE tenant_id = ${tenantId}::uuid;
-    `;
+    `);
     const row = rows[0];
     const out = {} as Record<MetricField, number>;
     for (const f of METRIC_FIELDS) out[f] = Number(row?.[f] ?? 0);
     return out;
+  }
+
+  private countUnrelayed(tenantId: string): Promise<number> {
+    return runInTenant(this.prisma, tenantId, () =>
+      this.prisma.outboxEvent.count({
+        where: { tenantId, status: { in: [OutboxStatus.PENDING, OutboxStatus.PROCESSING] } },
+      }),
+    );
   }
 
   /** Compares the raw (unclamped) Redis hash with PostgreSQL. Missing fields count as 0. */
@@ -199,9 +207,7 @@ export class AnalyticsMetricsService {
       return { tenantId, status: 'IN_SYNC', drift: {} };
     }
 
-    const inFlight = await this.prisma.outboxEvent.count({
-      where: { tenantId, status: { in: [OutboxStatus.PENDING, OutboxStatus.PROCESSING] } },
-    });
+    const inFlight = await this.countUnrelayed(tenantId);
     if (inFlight > 0) {
       return { tenantId, status: 'DEFERRED_IN_FLIGHT', drift: first };
     }
@@ -211,9 +217,7 @@ export class AnalyticsMetricsService {
     if (Object.keys(second).length === 0) {
       return { tenantId, status: 'IN_SYNC', drift: {} }; // transient: events were just being applied
     }
-    const stillPending = await this.prisma.outboxEvent.count({
-      where: { tenantId, status: { in: [OutboxStatus.PENDING, OutboxStatus.PROCESSING] } },
-    });
+    const stillPending = await this.countUnrelayed(tenantId);
     if (stillPending > 0) {
       return { tenantId, status: 'DEFERRED_IN_FLIGHT', drift: second };
     }

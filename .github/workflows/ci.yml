@@ -96,6 +96,13 @@ jobs:
           npx prisma db push --skip-generate
           npm run prisma:seed
 
+      # Exercises the real provisioning script. The RLS integration suites re-apply it and then run the whole
+      # application as the restricted role to prove Postgres enforces tenant isolation.
+      - name: Provision RLS policies and restricted role
+        run: npm run db:rls
+        env:
+          APP_DB_PASSWORD: ci_app_role_password
+
       - name: Integration tests
         run: npm run test:integration -- --ci
 

@@ -389,6 +389,31 @@ npm run prisma:generate
 npx prisma db push
 ```
 
+
+### Row-Level Security (database-enforced tenant isolation)
+
+Application code already filters by `tenant_id`, but a single forgotten filter would leak data. With RLS, Postgres
+itself refuses cross-tenant reads and writes.
+
+```bash
+# as the schema owner: create the restricted role, enable RLS + policies (idempotent)
+APP_DB_PASSWORD='<strong password>' npm run db:rls
+
+# run the API as that role, with enforcement on
+DATABASE_URL=postgresql://chronos_app:<password>@localhost:5432/chronos_db?schema=public
+RLS_ENABLED=true
+```
+
+- Every tenant table has a `tenant_isolation` policy: `tenant_id = app_tenant_id() OR app_bypass_rls()`.
+  The runtime role is a non-owner without `BYPASSRLS`, so policies cannot be skipped. With no tenant set it
+  sees nothing and cannot insert (fail closed).
+- `PrismaService` sets `app.current_tenant` at the start of every transaction from the request's tenant context
+  (CLS). `prisma.withTenant(id, fn)` scopes explicitly (event handlers); `prisma.asSystem(fn)` is the only way to
+  see all tenants and is used solely for the outbox relay, reconcilers, login-by-slug and platform tenant creation.
+- Each model query becomes a small transaction (`set_config` + query), so enable it where isolation matters more than
+  a couple of extra round trips. Array-form `$transaction([...])` is rejected under RLS; use the interactive form.
+- Run migrations/seeding with the owner URL; the restricted role has DML rights only.
+
 ### 5. Start Backend & Frontend Applications
 ```bash
 # Terminal 1: Start Backend NestJS Server (Port 3000)

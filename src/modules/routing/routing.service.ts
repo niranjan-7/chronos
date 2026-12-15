@@ -5,7 +5,7 @@ import {
 } from '@nestjs/common';
 import { AgentStatus, RoutingMode, TicketPriority, TicketStatus, UserRole } from '@prisma/client';
 import { ClsService } from 'nestjs-cls';
-import { PrismaService } from '../../common/database/prisma.service';
+import { PrismaService, runAsSystem, runInTenant } from '../../common/database/prisma.service';
 import { AppClsStore } from '../../common/context/app-cls.store';
 import { CLS_TENANT_ID } from '../../common/constants/context.constants';
 import { TicketsRepository } from '../tickets/repositories/tickets.repository';
@@ -236,13 +236,15 @@ export class RoutingService {
    * the agent's skill ZSET entries. Safe to call any number of times.
    */
   async reconcileAgentLoad(tenantId: string, agentId: string): Promise<number> {
-    const active = await this.prisma.ticket.count({
-      where: {
-        tenantId,
-        assignedAgentId: agentId,
-        status: { in: RoutingService.CAPACITY_CONSUMING_STATUSES },
-      },
-    });
+    const active = await runInTenant(this.prisma, tenantId, () =>
+      this.prisma.ticket.count({
+        where: {
+          tenantId,
+          assignedAgentId: agentId,
+          status: { in: RoutingService.CAPACITY_CONSUMING_STATUSES },
+        },
+      }),
+    );
     await this.routingRedisService.setAgentLoad(tenantId, agentId, active);
     return active;
   }
@@ -252,10 +254,13 @@ export class RoutingService {
    * a Redis claim and the database commit).
    */
   async reconcileAllAgentLoads(): Promise<number> {
-    const agents = await this.prisma.user.findMany({
-      where: { agentSkills: { some: {} } },
-      select: { id: true, tenantId: true },
-    });
+    // Enumerating agents across tenants is inherently cross-tenant: system context.
+    const agents = await runAsSystem(this.prisma, () =>
+      this.prisma.user.findMany({
+        where: { agentSkills: { some: {} } },
+        select: { id: true, tenantId: true },
+      }),
+    );
     for (const a of agents) {
       await this.reconcileAgentLoad(a.tenantId, a.id);
     }

@@ -11,7 +11,7 @@ import {
   TicketTransitionedEvent,
 } from '../../../common/events/ticket.events';
 import { RoutingService } from '../routing.service';
-import { PrismaService } from '../../../common/database/prisma.service';
+import { PrismaService, runInTenant } from '../../../common/database/prisma.service';
 import { RoutingMode } from '@prisma/client';
 
 @Injectable()
@@ -29,9 +29,11 @@ export class RoutingEventListener {
   @OnEvent(TICKET_CREATED_EVENT)
   async handleTicketCreated(event: TicketCreatedEvent): Promise<void> {
     try {
-      const ticket = await this.prisma.ticket.findUnique({
-        where: { id: event.ticketId },
-      });
+      const ticket = await runInTenant(this.prisma, event.tenantId, () =>
+        this.prisma.ticket.findUnique({
+          where: { id: event.ticketId },
+        }),
+      );
 
       if (ticket && ticket.routingMode === RoutingMode.AUTO_PUSH) {
         this.logger.debug(
@@ -55,10 +57,12 @@ export class RoutingEventListener {
   @OnEvent(TICKET_TRANSITIONED_EVENT)
   async handleTicketTransitioned(event: TicketTransitionedEvent): Promise<void> {
     try {
-      const ticket = await this.prisma.ticket.findFirst({
-        where: { id: event.ticketId, tenantId: event.tenantId },
-        select: { assignedAgentId: true },
-      });
+      const ticket = await runInTenant(this.prisma, event.tenantId, () =>
+        this.prisma.ticket.findFirst({
+          where: { id: event.ticketId, tenantId: event.tenantId },
+          select: { assignedAgentId: true },
+        }),
+      );
       if (ticket?.assignedAgentId) {
         await this.routingService.reconcileAgentLoad(event.tenantId, ticket.assignedAgentId);
       }

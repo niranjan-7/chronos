@@ -4,7 +4,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma, Tenant } from '@prisma/client';
-import { PrismaService } from '../../common/database/prisma.service';
+import { PrismaService, runAsSystem } from '../../common/database/prisma.service';
 import { CreateTenantDto } from './dto/create-tenant.dto';
 import { UpdateTenantDto } from './dto/update-tenant.dto';
 
@@ -13,6 +13,12 @@ export class TenantsService {
   constructor(private readonly prisma: PrismaService) {}
 
   async createTenant(dto: CreateTenantDto): Promise<Tenant> {
+    // Platform-level operation (SYSTEM role): slug uniqueness spans all tenants and the new row belongs to a
+    // tenant other than the caller's, so it runs as system.
+    return runAsSystem(this.prisma, () => this.createTenantAsSystem(dto));
+  }
+
+  private async createTenantAsSystem(dto: CreateTenantDto): Promise<Tenant> {
     const existing = await this.prisma.tenant.findUnique({
       where: { slug: dto.slug },
     });
@@ -62,8 +68,10 @@ export class TenantsService {
   }
 
   async listTenants(): Promise<Tenant[]> {
-    return this.prisma.tenant.findMany({
-      orderBy: { createdAt: 'desc' },
-    });
+    return runAsSystem(this.prisma, () =>
+      this.prisma.tenant.findMany({
+        orderBy: { createdAt: 'desc' },
+      }),
+    );
   }
 }

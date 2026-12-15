@@ -2,7 +2,7 @@ import { Logger } from '@nestjs/common';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Job, UnrecoverableError } from 'bullmq';
 import { CircuitState, WebhookDeliveryStatus } from '@prisma/client';
-import { PrismaService } from '../../../common/database/prisma.service';
+import { PrismaService, runInTenant } from '../../../common/database/prisma.service';
 import {
   HTTP_HARD_TIMEOUT_MS,
   WEBHOOK_DISPATCHER_QUEUE,
@@ -39,6 +39,11 @@ export class WebhookProcessor extends WorkerHost {
    * 6. Exponential backoff with jitter on transient failures
    */
   async process(job: Job<WebhookJobPayload>): Promise<Record<string, unknown>> {
+    // Queue workers have no HTTP request context: scope all database access to the job's tenant.
+    return runInTenant(this.prisma, job.data.tenantId, () => this.processInTenant(job));
+  }
+
+  private async processInTenant(job: Job<WebhookJobPayload>): Promise<Record<string, unknown>> {
     const { deliveryId, endpointId, tenantId, url, secret, event, payload } = job.data;
     const currentAttempt = job.attemptsMade + 1;
     const maxAttempts = job.opts.attempts || 5;

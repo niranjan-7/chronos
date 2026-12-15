@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import * as jwt from 'jsonwebtoken';
 import { randomBytes, scrypt as scryptCb, timingSafeEqual } from 'crypto';
 import { promisify } from 'util';
-import { PrismaService } from '../../common/database/prisma.service';
+import { PrismaService, runAsSystem, runInTenant } from '../../common/database/prisma.service';
 
 const scrypt = promisify(scryptCb) as (
   password: string,
@@ -115,9 +115,13 @@ export class AuthService implements OnModuleInit {
   }
 
   async login(tenantSlug: string, email: string, password: string) {
-    const tenant = await this.prisma.tenant.findUnique({ where: { slug: tenantSlug } });
+    // The tenant is resolved from its slug before any tenant is known, so this one lookup runs as system;
+    // the user lookup is then scoped to that tenant.
+    const tenant = await runAsSystem(this.prisma, () => this.prisma.tenant.findUnique({ where: { slug: tenantSlug } }));
     const user = tenant
-      ? await this.prisma.user.findFirst({ where: { tenantId: tenant.id, email: email.toLowerCase() } })
+      ? await runInTenant(this.prisma, tenant.id, () =>
+          this.prisma.user.findFirst({ where: { tenantId: tenant.id, email: email.toLowerCase() } }),
+        )
       : null;
     const ok = await this.verifyPassword(password, user?.passwordHash ?? null);
     if (!tenant || !user || !ok || tenant.status === 'SUSPENDED') {
@@ -128,7 +132,9 @@ export class AuthService implements OnModuleInit {
 
   /** Development-only: mint a token for an existing seeded user without a password. */
   async devToken(tenantId: string, userId: string) {
-    const user = await this.prisma.user.findFirst({ where: { id: userId, tenantId } });
+    const user = await runInTenant(this.prisma, tenantId, () =>
+      this.prisma.user.findFirst({ where: { id: userId, tenantId } }),
+    );
     if (!user) throw new UnauthorizedException('Unknown user for tenant.');
     return this.issueFor(user.id, tenantId, user.role, user.name);
   }

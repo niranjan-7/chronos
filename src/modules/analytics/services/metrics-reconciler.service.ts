@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nest
 import { ConfigService } from '@nestjs/config';
 import Redis from 'ioredis';
 import { REDIS_CLIENT } from '../../../common/database/redis.provider';
-import { PrismaService } from '../../../common/database/prisma.service';
+import { PrismaService, runAsSystem } from '../../../common/database/prisma.service';
 import { AnalyticsMetricsService } from './analytics-metrics.service';
 
 const LOCK_KEY = 'chronos:metrics-reconcile:lock';
@@ -42,7 +42,9 @@ export class MetricsReconcilerService implements OnModuleInit, OnModuleDestroy {
     try {
       const got = await this.redis.set(LOCK_KEY, String(process.pid), 'PX', Math.max(intervalMs, 30_000), 'NX');
       if (got !== 'OK') return null; // another replica is sweeping
-      const tenants = await this.prisma.tenant.findMany({ where: { status: 'ACTIVE' }, select: { id: true } });
+      const tenants = await runAsSystem(this.prisma, () =>
+        this.prisma.tenant.findMany({ where: { status: 'ACTIVE' }, select: { id: true } }),
+      );
       let repaired = 0;
       for (const t of tenants) {
         try {
