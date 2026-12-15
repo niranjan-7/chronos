@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
 import {
@@ -44,7 +44,48 @@ const NAVIGATION_ROUTES = [
   },
 ];
 
+type EngineHealth = 'CHECKING' | 'UP' | 'DEGRADED' | 'DOWN' | 'UNREACHABLE';
+
+const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:3000';
+
+/** Polls the API's real /health endpoint (PostgreSQL + Redis), instead of showing a static "Healthy". */
+function useEngineHealth(): EngineHealth {
+  const [health, setHealth] = useState<EngineHealth>('CHECKING');
+
+  useEffect(() => {
+    let cancelled = false;
+    const check = async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/health`, { signal: AbortSignal.timeout(4000), cache: 'no-store' });
+        // 503 carries the same JSON body; anything unparseable counts as down
+        const body = (await res.json().catch(() => null)) as { status?: string } | null;
+        const status = body?.status;
+        if (!cancelled) setHealth(status === 'UP' || status === 'DEGRADED' || status === 'DOWN' ? status : 'DOWN');
+      } catch {
+        if (!cancelled) setHealth('UNREACHABLE'); // network error / timeout: the API itself is not answering
+      }
+    };
+    void check();
+    const timer = setInterval(check, 10_000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, []);
+
+  return health;
+}
+
+const ENGINE_BADGE: Record<EngineHealth, { label: string; text: string; dot: string }> = {
+  CHECKING: { label: 'Checking...', text: 'text-slate-400', dot: 'bg-slate-500' },
+  UP: { label: 'Healthy', text: 'text-emerald-400', dot: 'bg-emerald-400 animate-pulse' },
+  DEGRADED: { label: 'Degraded (Redis down)', text: 'text-amber-400', dot: 'bg-amber-400 animate-pulse' },
+  DOWN: { label: 'Down (database)', text: 'text-rose-400', dot: 'bg-rose-500' },
+  UNREACHABLE: { label: 'Unreachable', text: 'text-rose-400', dot: 'bg-rose-500' },
+};
+
 export function Sidebar() {
+  const engineHealth = useEngineHealth();
   const pathname = usePathname();
   const { activePersona } = useTenantStore();
 
@@ -124,9 +165,12 @@ export function Sidebar() {
             <Zap className="w-3.5 h-3.5 text-amber-400" />
             Engine Core
           </span>
-          <span className="text-[10px] font-mono text-emerald-400 flex items-center gap-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-            Healthy
+          <span
+            data-testid="engine-health"
+            className={cn('text-[10px] font-mono flex items-center gap-1', ENGINE_BADGE[engineHealth].text)}
+          >
+            <span className={cn('w-1.5 h-1.5 rounded-full', ENGINE_BADGE[engineHealth].dot)} />
+            {ENGINE_BADGE[engineHealth].label}
           </span>
         </div>
         <p className="text-[10px] text-slate-400 leading-relaxed font-mono">

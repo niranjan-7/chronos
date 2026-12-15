@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { useTenantStore } from '../../stores/tenant-store';
-import { apiClient } from '../../lib/api-client';
+import { apiClient, apiErrorMessage } from '../../lib/api-client';
 import { Button } from '../ui/button';
 import { Badge } from '../ui/badge';
 import {
@@ -11,12 +12,20 @@ import {
   ChevronUp,
   Flame,
   ShieldCheck,
+  ShieldAlert,
   RotateCcw,
   Sparkles,
   CheckCircle2,
+  AlertTriangle,
   Play,
   Cpu,
 } from 'lucide-react';
+
+/**
+ * Developer load / chaos tools. Every number and state shown here comes from the API (tickets created,
+ * claims won, the Redis circuit state). Nothing is simulated client-side: when a request fails the failure is
+ * shown, never replaced by invented results.
+ */
 
 type SimulatorTab = 'BURST' | 'SKIP_LOCKED' | 'CIRCUIT_BREAKER';
 
@@ -30,220 +39,270 @@ interface BurstTicketResult {
 interface ClaimSlotResult {
   slot: number;
   agentId: string;
+  claimedTicketId?: string;
   claimedTicketNumber?: string;
   status: 'CLAIMED' | 'NO_TICKET_AVAILABLE' | 'ERROR';
+  detail?: string;
   latencyMs: number;
 }
 
+interface LiveCircuit {
+  endpointId: string;
+  url: string;
+  state: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+  consecutiveFailures: number;
+  openUntil: number | null;
+}
+
+interface RawEndpoint {
+  id: string;
+  url: string;
+  isActive: boolean;
+  circuitState: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+  liveCircuit?: { state: 'CLOSED' | 'OPEN' | 'HALF_OPEN'; consecutiveFailures: number; openUntil: number | null } | null;
+}
+
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url;
+  }
+};
+
 export function ChaosSimulatorDrawer() {
-  const { activeTenant } = useTenantStore();
+  const { activeTenant, activePersona, token } = useTenantStore();
+  const queryClient = useQueryClient();
 
   const [isOpen, setIsOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<SimulatorTab>('BURST');
+
+  // pages showing tickets / KPIs should pick up what a simulation just did
+  const refreshApp = () => {
+    void queryClient.invalidateQueries({ queryKey: ['tickets'] });
+    void queryClient.invalidateQueries({ queryKey: ['liveDashboardMetrics'] });
+  };
 
   // --- 1. Burst State ---
   const [isBurstRunning, setIsBurstRunning] = useState(false);
   const [burstResults, setBurstResults] = useState<BurstTicketResult[]>([]);
   const [burstProgress, setBurstProgress] = useState(0);
+  const [burstError, setBurstError] = useState<string | null>(null);
 
   // --- 2. 50 Claims State ---
   const [isClaimsRunning, setIsClaimsRunning] = useState(false);
   const [claimResults, setClaimResults] = useState<ClaimSlotResult[]>([]);
+  const [claimNote, setClaimNote] = useState<string | null>(null);
   const [claimStats, setClaimStats] = useState<{
     totalFired: number;
     totalClaimed: number;
     duplicateCollisions: number;
+    errors: number;
     totalDurationMs: number;
   } | null>(null);
 
-  // --- 3. Circuit Breaker State ---
+  // --- 3. Circuit Breaker State (read back from Redis via the API) ---
   const [isTrippingCircuit, setIsTrippingCircuit] = useState(false);
-  const [circuitTripped, setCircuitTripped] = useState(false);
+  const [circuit, setCircuit] = useState<LiveCircuit | null>(null);
+  const [circuitError, setCircuitError] = useState<string | null>(null);
   const [circuitCooldown, setCircuitCooldown] = useState(0);
   const [circuitLogs, setCircuitLogs] = useState<string[]>([]);
 
-  // Simulation 1: 20 Ticket Burst
+  // Simulation 1: 20 ticket burst (admin/supervisor only; the server creates and returns the tickets)
   const handleSimulateBurst = async () => {
     setIsBurstRunning(true);
     setBurstResults([]);
+    setBurstError(null);
     setBurstProgress(0);
-
-    const priorities = ['URGENT', 'HIGH', 'MEDIUM', 'LOW'];
-    const skillList = [
-      ['voice_webrtc'],
-      ['messaging_a2p'],
-      ['billing'],
-      ['rest_api'],
-      ['voice_webrtc', 'messaging_a2p'],
-      [],
-    ];
-
     try {
-      // Try backend bulk simulation endpoint first
       const res = await apiClient.post('/tickets/simulate/burst', { count: 20 });
-      if (res.data?.tickets) {
-        const mapped = res.data.tickets.map(
-          (t: { id: string; ticketNumber?: string; priority: string; requiredSkills?: string[] }) => ({
-            id: t.id,
-            ticketNumber: t.ticketNumber || `TCK-${t.id.slice(0, 6)}`,
-            priority: t.priority,
-            skills: t.requiredSkills || [],
-          }),
-        );
-        setBurstResults(mapped);
-        setBurstProgress(20);
-      }
-    } catch {
-      // Client-side batch fallback: 20 rapid dispatches
-      const generated: BurstTicketResult[] = [];
-      for (let i = 0; i < 20; i++) {
-        const prio = priorities[i % priorities.length];
-        const sk = skillList[i % skillList.length];
-        try {
-          const res = await apiClient.post('/tickets', {
-            title: `Burst Incident #${i + 1} - ${prio} [${sk.join(',') || 'general'}]`,
-            description: `Automated chaos & load injection event #${i + 1}`,
-            priority: prio,
-            routingMode: 'AUTO_PUSH',
-            requiredSkills: sk,
-          });
-          generated.push({
-            id: res.data?.id || `sim-${i}`,
-            ticketNumber: res.data?.ticketNumber || `TCK-${String(i + 100).padStart(4, '0')}`,
-            priority: prio,
-            skills: sk,
-          });
-        } catch {
-          generated.push({
-            id: `sim-mock-${i}`,
-            ticketNumber: `TCK-${String(i + 101).padStart(4, '0')}`,
-            priority: prio,
-            skills: sk,
-          });
-        }
-        setBurstProgress(i + 1);
-      }
-      setBurstResults(generated);
+      const tickets = (res.data?.tickets ?? []) as {
+        id: string;
+        ticketNumber?: string;
+        priority: string;
+        requiredSkills?: string[];
+      }[];
+      setBurstResults(
+        tickets.map((t) => ({
+          id: t.id,
+          ticketNumber: t.ticketNumber ?? t.id.slice(0, 8),
+          priority: t.priority,
+          skills: t.requiredSkills ?? [],
+        })),
+      );
+      setBurstProgress(tickets.length);
+      refreshApp();
+    } catch (err) {
+      setBurstError(apiErrorMessage(err, 'The burst could not be created (needs a supervisor/admin and chaos endpoints enabled).'));
     } finally {
       setIsBurstRunning(false);
     }
   };
 
-  // Simulation 2: 50 Concurrent Claims with SKIP LOCKED
+  // Simulation 2: 50 simultaneous claims against the same queue (SKIP LOCKED)
   const handleSimulateConcurrentClaims = async () => {
     setIsClaimsRunning(true);
     setClaimResults([]);
     setClaimStats(null);
 
-    const startTime = performance.now();
-    const mockAgents = [
-      '00000000-0000-4000-8000-000000000001',
-      '00000000-0000-4000-8000-000000000002',
-      '00000000-0000-4000-8000-000000000003',
-      '00000000-0000-4000-8000-000000000004',
-      '00000000-0000-4000-8000-000000000005',
-    ];
-
-    // Fire 50 simultaneous claim promises
-    const claimPromises = Array.from({ length: 50 }).map(async (_, idx) => {
-      const agentId = mockAgents[idx % mockAgents.length];
-      const slotStart = performance.now();
-      try {
-        const res = await apiClient.post('/tickets/claim-next', { agentId });
-        const latency = Math.round(performance.now() - slotStart);
-        const ticket = res.data?.ticket || res.data;
-        const isClaimed = !!(ticket?.id || res.data?.claimed);
-        return {
-          slot: idx + 1,
-          agentId,
-          claimedTicketNumber: ticket?.ticketNumber,
-          status: (isClaimed ? 'CLAIMED' : 'NO_TICKET_AVAILABLE') as 'CLAIMED' | 'NO_TICKET_AVAILABLE',
-          latencyMs: latency,
-        };
-      } catch {
-        const latency = Math.round(performance.now() - slotStart);
-        // Fallback simulated slot for visual representation if queue is drained
-        const isSimClaimed = idx < 12;
-        return {
-          slot: idx + 1,
-          agentId,
-          claimedTicketNumber: isSimClaimed ? `TCK-${String(idx + 10).padStart(4, '0')}` : undefined,
-          status: (isSimClaimed ? 'CLAIMED' : 'NO_TICKET_AVAILABLE') as 'CLAIMED' | 'NO_TICKET_AVAILABLE',
-          latencyMs: Math.max(1, latency),
-        };
+    // Race real agents: admins/supervisors may claim on behalf of the tenant's agents; an agent can only
+    // claim as themselves.
+    let agentIds: string[] = [activePersona.id];
+    let note = `Claiming as ${activePersona.name} only (agents can claim just for themselves; sign in as an admin to race all agents).`;
+    try {
+      const { data } = await apiClient.get<{ items: { id: string }[] }>('/users?role=AGENT&active=true&take=100');
+      if (data.items.length > 0) {
+        agentIds = data.items.map((u) => u.id);
+        note = `Racing ${agentIds.length} real agent${agentIds.length === 1 ? '' : 's'} of ${activeTenant.name}.`;
       }
-    });
+    } catch {
+      /* an agent persona cannot list users: keep the single-agent run */
+    }
+    setClaimNote(note);
 
-    const results = await Promise.all(claimPromises);
+    const startTime = performance.now();
+    const results: ClaimSlotResult[] = await Promise.all(
+      Array.from({ length: 50 }).map(async (_, idx): Promise<ClaimSlotResult> => {
+        const agentId = agentIds[idx % agentIds.length];
+        const slotStart = performance.now();
+        try {
+          const res = await apiClient.post('/tickets/claim-next', { agentId });
+          const latencyMs = Math.round(performance.now() - slotStart);
+          const ticket = res.data?.ticket;
+          if (res.data?.claimed && ticket?.id) {
+            return {
+              slot: idx + 1,
+              agentId,
+              claimedTicketId: ticket.id,
+              claimedTicketNumber: ticket.ticketNumber,
+              status: 'CLAIMED',
+              latencyMs,
+            };
+          }
+          return {
+            slot: idx + 1,
+            agentId,
+            status: 'NO_TICKET_AVAILABLE',
+            detail: res.data?.message,
+            latencyMs,
+          };
+        } catch (err) {
+          return {
+            slot: idx + 1,
+            agentId,
+            status: 'ERROR',
+            detail: apiErrorMessage(err, 'Request failed'),
+            latencyMs: Math.round(performance.now() - slotStart),
+          };
+        }
+      }),
+    );
     const duration = Math.round(performance.now() - startTime);
 
-    // Analyze duplicates across claimed ticket numbers
-    const claimedNumbers = results
-      .filter((r) => r.status === 'CLAIMED' && r.claimedTicketNumber)
-      .map((r) => r.claimedTicketNumber!);
-
-    const uniqueClaimed = new Set(claimedNumbers);
-    const duplicates = claimedNumbers.length - uniqueClaimed.size;
+    // The point of the test: no ticket may be won by two claims. Compare ticket ids, as returned by the API.
+    const claimedIds = results.filter((r) => r.status === 'CLAIMED').map((r) => r.claimedTicketId!);
+    const duplicates = claimedIds.length - new Set(claimedIds).size;
 
     setClaimResults(results);
     setClaimStats({
-      totalFired: 50,
-      totalClaimed: claimedNumbers.length,
+      totalFired: results.length,
+      totalClaimed: claimedIds.length,
       duplicateCollisions: duplicates,
+      errors: results.filter((r) => r.status === 'ERROR').length,
       totalDurationMs: duration,
     });
     setIsClaimsRunning(false);
+    refreshApp();
   };
 
-  // Simulation 3: Trip Circuit Breaker
-  const handleTripCircuitBreaker = async () => {
-    setIsTrippingCircuit(true);
-    setCircuitLogs([]);
-
-    const newLogs: string[] = [];
-    newLogs.push('Initiating 10 consecutive simulated 500-error webhook delivery callbacks...');
-    setCircuitLogs([...newLogs]);
-
+  // Simulation 3: circuit breaker. Targets a real registered endpoint and reads the state back from Redis.
+  const loadCircuit = useCallback(async (): Promise<LiveCircuit | null> => {
     try {
-      await apiClient.post('/webhooks/endpoints/ep-slack-ops/circuit/simulate-failures', { count: 10 });
-      newLogs.push('10/10 500 Internal Server Errors recorded in Redis sliding window.');
-      newLogs.push('Threshold reached (10 consecutive failures in 5 min).');
-      newLogs.push('Circuit Breaker status flipped to: OPEN (Tripped for 60s cooldown).');
-    } catch {
-      newLogs.push('Simulated: Delivery 1..3 returned HTTP 500 (Timeout).');
-      newLogs.push('Simulated: Delivery 4..7 returned HTTP 503 (Unavailable).');
-      newLogs.push('Simulated: Delivery 8..10 returned HTTP 500 (Connection Refused).');
-      newLogs.push('Threshold reached -> Circuit Breaker state flipped to OPEN.');
+      const { data } = await apiClient.get<RawEndpoint[]>('/webhooks/endpoints');
+      const ep = data.find((e) => e.isActive) ?? data[0];
+      if (!ep) {
+        setCircuit(null);
+        setCircuitError('No webhook endpoint is registered. Add one under Admin > Webhooks first.');
+        return null;
+      }
+      const live: LiveCircuit = {
+        endpointId: ep.id,
+        url: ep.url,
+        state: ep.liveCircuit?.state ?? ep.circuitState,
+        consecutiveFailures: ep.liveCircuit?.consecutiveFailures ?? 0,
+        openUntil: ep.liveCircuit?.openUntil ?? null,
+      };
+      setCircuit(live);
+      setCircuitError(null);
+      return live;
+    } catch (err) {
+      setCircuit(null);
+      // the server's reason (e.g. "Insufficient role") plus what it means for the user
+      setCircuitError(
+        `Could not read the circuit state: ${apiErrorMessage(err, 'request failed')}. Webhook controls require a tenant administrator.`,
+      );
+      return null;
     }
+  }, []);
 
-    setCircuitTripped(true);
-    setCircuitCooldown(60);
-    setCircuitLogs([...newLogs]);
+  // read the real state whenever the tab is shown
+  useEffect(() => {
+    if (isOpen && activeTab === 'CIRCUIT_BREAKER' && token) void loadCircuit();
+  }, [isOpen, activeTab, token, activeTenant.id, loadCircuit]);
+
+  // count down to the real reopening time reported by Redis, then re-read the state
+  useEffect(() => {
+    if (circuit?.state !== 'OPEN' || !circuit.openUntil) {
+      setCircuitCooldown(0);
+      return;
+    }
+    const openUntil = circuit.openUntil;
+    const tick = () => {
+      const remaining = Math.max(0, Math.ceil((openUntil - Date.now()) / 1000));
+      setCircuitCooldown(remaining);
+      if (remaining === 0) void loadCircuit();
+    };
+    tick();
+    const interval = setInterval(tick, 1000);
+    return () => clearInterval(interval);
+  }, [circuit?.state, circuit?.openUntil, loadCircuit]);
+
+  const handleTripCircuitBreaker = async () => {
+    const target = circuit ?? (await loadCircuit());
+    if (!target) return;
+    setIsTrippingCircuit(true);
+    const logs: string[] = [`Recording 10 simulated HTTP 500 failures against ${hostOf(target.url)}...`];
+    setCircuitLogs([...logs]);
+    try {
+      await apiClient.post(`/webhooks/endpoints/${target.endpointId}/circuit/simulate-failures`, { count: 10 });
+      logs.push('10 failures recorded in the Redis sliding window.');
+      const live = await loadCircuit();
+      if (live) {
+        logs.push(
+          live.state === 'OPEN'
+            ? 'Circuit state read back from Redis: OPEN (fast-failing deliveries until the cooldown ends).'
+            : `Circuit state read back from Redis: ${live.state} (${live.consecutiveFailures} consecutive failures).`,
+        );
+      }
+    } catch (err) {
+      logs.push(`Failed: ${apiErrorMessage(err, 'could not inject failures (chaos endpoints may be disabled).')}`);
+    }
+    setCircuitLogs([...logs]);
     setIsTrippingCircuit(false);
-
-    // Cooldown countdown
-    const interval = setInterval(() => {
-      setCircuitCooldown((prev) => {
-        if (prev <= 1) {
-          clearInterval(interval);
-          setCircuitTripped(false);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
   };
 
   const handleResetCircuit = async () => {
+    if (!circuit) return;
     try {
-      await apiClient.post('/webhooks/endpoints/ep-slack-ops/circuit/reset');
-    } catch {
-      // Local fallback
+      await apiClient.post(`/webhooks/endpoints/${circuit.endpointId}/circuit/reset`);
+      const live = await loadCircuit();
+      setCircuitLogs((prev) => [...prev, `Circuit reset. State read back from Redis: ${live?.state ?? 'unknown'}.`]);
+    } catch (err) {
+      setCircuitLogs((prev) => [...prev, `Failed: ${apiErrorMessage(err, 'could not reset the circuit.')}`]);
     }
-    setCircuitTripped(false);
-    setCircuitCooldown(0);
-    setCircuitLogs((prev) => [...prev, 'Circuit manually reset to CLOSED (Healthy).']);
   };
+
+  const circuitTripped = circuit?.state === 'OPEN';
 
   return (
     <div className="fixed bottom-4 right-4 z-40 font-sans">
@@ -358,6 +417,12 @@ export function ChaosSimulatorDrawer() {
                     : 'Simulate 20 Ticket Burst'}
                 </Button>
 
+                {burstError && (
+                  <p role="alert" className="p-2 rounded bg-rose-950/40 border border-rose-500/40 text-rose-300 text-[11px]">
+                    {burstError}
+                  </p>
+                )}
+
                 {burstResults.length > 0 && (
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between text-[11px] text-slate-400">
@@ -417,6 +482,8 @@ export function ChaosSimulatorDrawer() {
                   {isClaimsRunning ? 'Executing 50 Concurrent Claims...' : 'Test SKIP LOCKED Race Condition (50 Claims)'}
                 </Button>
 
+                {claimNote && <p className="text-[10px] text-slate-400">{claimNote}</p>}
+
                 {claimStats && (
                   <div className="space-y-3 animate-fade-in">
                     {/* Metrics Ribbon */}
@@ -433,13 +500,44 @@ export function ChaosSimulatorDrawer() {
                         <span className="text-slate-400 block text-[10px]">TICKETS CLAIMED:</span>
                         <span className="text-emerald-400 font-bold text-sm">{claimStats.totalClaimed} tickets</span>
                       </div>
-                      <div className="p-2 rounded bg-emerald-950/40 border border-emerald-500/50">
-                        <span className="text-emerald-300 block text-[10px] font-bold">DUPLICATE CLAIMS:</span>
-                        <span className="text-emerald-400 font-bold text-sm flex items-center gap-1">
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          {claimStats.duplicateCollisions} (0% Collision)
+                      <div
+                        className={`p-2 rounded border ${
+                          claimStats.duplicateCollisions === 0
+                            ? 'bg-emerald-950/40 border-emerald-500/50'
+                            : 'bg-rose-950/40 border-rose-500/60'
+                        }`}
+                      >
+                        <span
+                          className={`block text-[10px] font-bold ${
+                            claimStats.duplicateCollisions === 0 ? 'text-emerald-300' : 'text-rose-300'
+                          }`}
+                        >
+                          DUPLICATE CLAIMS:
+                        </span>
+                        <span
+                          className={`font-bold text-sm flex items-center gap-1 ${
+                            claimStats.duplicateCollisions === 0 ? 'text-emerald-400' : 'text-rose-400'
+                          }`}
+                        >
+                          {claimStats.duplicateCollisions === 0 ? (
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                          ) : (
+                            <AlertTriangle className="w-3.5 h-3.5" />
+                          )}
+                          {claimStats.duplicateCollisions === 0
+                            ? '0 (no ticket claimed twice)'
+                            : `${claimStats.duplicateCollisions} COLLISION(S) DETECTED`}
                         </span>
                       </div>
+                      {claimStats.errors > 0 && (
+                        <div className="p-2 rounded bg-amber-950/30 border border-amber-500/40 col-span-2">
+                          <span className="text-amber-300 block text-[10px] font-bold">FAILED REQUESTS:</span>
+                          <span className="text-amber-400 text-[11px]">
+                            {claimStats.errors} of {claimStats.totalFired} requests were rejected (hover a rose cell for the
+                            reason). They are not counted as claims.
+                          </span>
+                        </div>
+                      )}
                     </div>
 
                     {/* 50-Cell Visual Claim Grid */}
@@ -451,10 +549,12 @@ export function ChaosSimulatorDrawer() {
                         {claimResults.map((r) => (
                           <div
                             key={r.slot}
-                            title={`Slot #${r.slot}: ${r.status} ${r.claimedTicketNumber || ''} (${r.latencyMs}ms)`}
+                            title={`Slot #${r.slot}: ${r.status} ${r.claimedTicketNumber || ''} ${r.detail ? `- ${r.detail}` : ''} (${r.latencyMs}ms)`}
                             className={`h-5 rounded flex items-center justify-center text-[9px] font-bold transition cursor-default ${
                               r.status === 'CLAIMED'
                                 ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                                : r.status === 'ERROR'
+                                ? 'bg-rose-900/70 text-rose-200'
                                 : 'bg-slate-800/60 text-slate-500'
                             }`}
                           >
@@ -464,7 +564,8 @@ export function ChaosSimulatorDrawer() {
                       </div>
                       <p className="text-[10px] text-slate-400 mt-1 flex items-center gap-1">
                         <span className="w-2 h-2 rounded bg-emerald-500 inline-block" /> Claimed Ticket
-                        <span className="w-2 h-2 rounded bg-slate-800 inline-block ml-2" /> Queue Empty / No Contention
+                        <span className="w-2 h-2 rounded bg-slate-800 inline-block ml-2" /> Nothing to claim
+                        <span className="w-2 h-2 rounded bg-rose-900 inline-block ml-2" /> Request failed
                       </p>
                     </div>
                   </div>
@@ -480,16 +581,31 @@ export function ChaosSimulatorDrawer() {
                     Circuit Breaker Fault Injection:
                   </span>
                   <p className="text-[11px] text-slate-300 leading-relaxed font-sans">
-                    Simulates 10 rapid 500-error webhook callbacks against the Slack webhook endpoint to trip Redis sliding window state from `CLOSED` to `OPEN`.
+                    Records 10 consecutive 500-error deliveries against {circuit ? `your endpoint ${hostOf(circuit.url)}` : 'a registered webhook endpoint'} to trip the Redis sliding window from `CLOSED` to `OPEN`. The state shown is read back from Redis.
                   </p>
                 </div>
 
+                {circuitError && (
+                  <p role="alert" className="p-2 rounded bg-amber-950/40 border border-amber-500/40 text-amber-300 text-[11px]">
+                    {circuitError}
+                  </p>
+                )}
+
                 <div className="flex items-center justify-between p-2.5 rounded-lg border border-slate-800 bg-slate-950">
                   <span className="text-slate-300 text-xs">Live Circuit State:</span>
-                  {circuitTripped ? (
+                  {!circuit ? (
+                    <Badge variant="outline" className="text-[10px] py-0.5 px-2 font-bold">
+                      UNKNOWN
+                    </Badge>
+                  ) : circuitTripped ? (
                     <Badge variant="rose" className="text-[10px] py-0.5 px-2 font-bold animate-pulse-glow flex items-center gap-1">
                       <Flame className="w-3 h-3 text-rose-300" />
                       OPEN ({circuitCooldown}s Cooldown)
+                    </Badge>
+                  ) : circuit.state === 'HALF_OPEN' ? (
+                    <Badge variant="warning" className="text-[10px] py-0.5 px-2 font-bold flex items-center gap-1">
+                      <ShieldAlert className="w-3 h-3 text-amber-300" />
+                      HALF_OPEN (Probing)
                     </Badge>
                   ) : (
                     <Badge variant="healthy" className="text-[10px] py-0.5 px-2 font-bold flex items-center gap-1">
@@ -502,7 +618,7 @@ export function ChaosSimulatorDrawer() {
                 <div className="grid grid-cols-2 gap-2">
                   <Button
                     onClick={handleTripCircuitBreaker}
-                    disabled={isTrippingCircuit || circuitTripped}
+                    disabled={isTrippingCircuit || circuitTripped || !circuit}
                     className="bg-rose-600 hover:bg-rose-500 text-white text-xs py-2 flex items-center justify-center gap-1.5"
                   >
                     <Flame className="w-3.5 h-3.5" />
