@@ -1,6 +1,6 @@
 import { Logger } from '@nestjs/common';
 import { Processor, WorkerHost } from '@nestjs/bullmq';
-import { Job } from 'bullmq';
+import { Job, UnrecoverableError } from 'bullmq';
 import { CircuitState, WebhookDeliveryStatus } from '@prisma/client';
 import { PrismaService } from '../../../common/database/prisma.service';
 import {
@@ -10,6 +10,7 @@ import {
 import { WebhookJobPayload } from '../interfaces/webhook-job-payload.interface';
 import { WebhookCryptoService } from '../services/webhook-crypto.service';
 import { CircuitBreakerService } from '../services/circuit-breaker.service';
+import { safeWebhookPost, UnsafeWebhookUrlError } from '../utils/ssrf-guard';
 
 import { Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -115,16 +116,19 @@ export class WebhookProcessor extends WorkerHost {
 
     try {
       // 4. Execute HTTP POST with strict 5-second hard timeout
-      const response = await fetch(url, {
-        method: 'POST',
+      // SSRF-safe delivery: validated/pinned DNS, no redirects, capped response size
+      const response = await safeWebhookPost(url, {
         headers,
         body: bodyString,
-        signal: AbortSignal.timeout(HTTP_HARD_TIMEOUT_MS),
+        timeoutMs: HTTP_HARD_TIMEOUT_MS,
       });
 
       const elapsedMs = Date.now() - startTime;
-      const responseText = await response.text().catch(() => '');
+      const responseText = response.text;
 
+      if (response.redirectedTo !== undefined) {
+        throw new Error(`HTTP ${response.status}: redirect to '${response.redirectedTo}' not followed`);
+      }
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}: ${responseText.slice(0, 500)}`);
       }
@@ -165,7 +169,9 @@ export class WebhookProcessor extends WorkerHost {
         elapsedMs >= HTTP_HARD_TIMEOUT_MS;
       const statusCode = (err as any)?.status || (errorMessage.match(/HTTP (\d{3})/) ? parseInt(errorMessage.match(/HTTP (\d{3})/)![1], 10) : undefined);
 
-      const isTerminalFailure = currentAttempt >= maxAttempts;
+      // A destination that resolves to a blocked address will not heal on retry: dead-letter immediately.
+      const isBlockedDestination = err instanceof UnsafeWebhookUrlError;
+      const isTerminalFailure = isBlockedDestination || currentAttempt >= maxAttempts;
 
       // 6. Record failure in Circuit Breaker
       await this.circuitBreakerService?.recordFailure(
@@ -195,6 +201,9 @@ export class WebhookProcessor extends WorkerHost {
         this.logger.error(
           `[WEBHOOK DLQ] Delivery ${deliveryId} to ${url} permanently failed after ${currentAttempt} attempts. Moved to DLQ.`,
         );
+        if (isBlockedDestination) {
+          throw new UnrecoverableError(`Blocked webhook destination: ${errorMessage}`);
+        }
         throw new Error(`Terminal webhook failure: ${errorMessage}`);
       }
 

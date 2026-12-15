@@ -1,4 +1,4 @@
-import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
@@ -12,6 +12,7 @@ import {
 import { WebhookJobPayload } from '../interfaces/webhook-job-payload.interface';
 import { WebhookCryptoService } from './webhook-crypto.service';
 import { CircuitBreakerService } from './circuit-breaker.service';
+import { assertSafeWebhookUrl, UnsafeWebhookUrlError } from '../utils/ssrf-guard';
 import { CreateWebhookEndpointDto } from '../dto/create-webhook-endpoint.dto';
 import { UpdateWebhookEndpointDto } from '../dto/update-webhook-endpoint.dto';
 
@@ -365,10 +366,23 @@ export class WebhookDispatcherService {
     });
   }
 
+  /** Rejects destinations that would let a tenant reach internal infrastructure (SSRF). */
+  private async assertUrlAllowed(url: string): Promise<void> {
+    try {
+      await assertSafeWebhookUrl(url);
+    } catch (err) {
+      if (err instanceof UnsafeWebhookUrlError) {
+        throw new BadRequestException(err.message);
+      }
+      throw err;
+    }
+  }
+
   /**
    * Onboards a new webhook endpoint with AES-256-GCM secret encryption.
    */
   async createEndpoint(tenantId: string, dto: CreateWebhookEndpointDto) {
+    await this.assertUrlAllowed(dto.url);
     const rawSecret = dto.signingSecret || `sec_${crypto.randomBytes(24).toString('hex')}`;
     const encryptedSecret = this.cryptoService.encryptSecret(rawSecret);
 
@@ -457,7 +471,10 @@ export class WebhookDispatcherService {
     }
 
     const data: Prisma.WebhookEndpointUpdateInput = {};
-    if (dto.url) data.url = dto.url;
+    if (dto.url) {
+      await this.assertUrlAllowed(dto.url);
+      data.url = dto.url;
+    }
     if (dto.subscribedEvents) data.subscribedEvents = dto.subscribedEvents;
     if (dto.isActive !== undefined) data.isActive = dto.isActive;
     if (dto.signingSecret) {
@@ -491,6 +508,7 @@ export class WebhookDispatcherService {
   // --- Backwards-compatibility methods for Phase 4 endpoints and tests ---
 
   async createSubscription(tenantId: string, dto: { url: string; secret?: string; events?: string[] }) {
+    await this.assertUrlAllowed(dto.url);
     return this.prisma.webhookSubscription.create({
       data: {
         tenantId,

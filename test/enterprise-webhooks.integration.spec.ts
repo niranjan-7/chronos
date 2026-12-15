@@ -1,3 +1,7 @@
+// This suite delivers to an ephemeral server on 127.0.0.1. Private networks are blocked by the SSRF guard
+// unless explicitly allowed (development/test only; ignored when NODE_ENV=production).
+process.env.WEBHOOK_ALLOW_PRIVATE_NETWORKS = 'true';
+
 import * as http from 'http';
 import Redis from 'ioredis';
 import { AsyncLocalStorage } from 'async_hooks';
