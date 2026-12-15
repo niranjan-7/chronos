@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Post,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { SlaService } from './sla.service';
 import { CreateSlaPolicyDto } from './dto/create-sla-policy.dto';
@@ -87,13 +88,13 @@ export class SlaController {
   }
 
   @Get(':id')
-  async getPolicyById(@Param('id') id: string) {
+  async getPolicyById(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.slaService.getPolicyById(id);
   }
 
   @Patch(':id')
   async updatePolicy(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: Partial<CreateSlaPolicyDto>,
   ) {
     return this.slaService.updatePolicy(id, dto);

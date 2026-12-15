@@ -9,6 +9,7 @@ import {
   Patch,
   Post,
   Put,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { TenantsService } from './tenants.service';
 import { CreateTenantDto } from './dto/create-tenant.dto';
@@ -53,14 +54,14 @@ export class TenantsController {
   }
 
   @Get(':id')
-  async getTenantById(@Param('id') id: string, @CurrentTenant() tenantId: string) {
+  async getTenantById(@Param('id', new ParseUUIDPipe()) id: string, @CurrentTenant() tenantId: string) {
     assertOwnTenant(id, tenantId);
     return this.tenantsService.getTenantById(id);
   }
 
   @Patch(':id')
   @Roles(...ADMIN_ROLES)
-  async updateTenant(@Param('id') id: string, @Body() dto: UpdateTenantDto, @CurrentTenant() tenantId: string) {
+  async updateTenant(@Param('id', new ParseUUIDPipe()) id: string, @Body() dto: UpdateTenantDto, @CurrentTenant() tenantId: string) {
     assertOwnTenant(id, tenantId);
     return this.tenantsService.updateTenant(id, dto);
   }
@@ -68,7 +69,7 @@ export class TenantsController {
   // --- Phase 5: Business Calendar & Holiday Endpoints ---
 
   @Get(':id/calendar')
-  async getCalendar(@Param('id') id: string, @CurrentTenant() tenantId: string) {
+  async getCalendar(@Param('id', new ParseUUIDPipe()) id: string, @CurrentTenant() tenantId: string) {
     assertOwnTenant(id, tenantId);
     return this.calendarService.getTenantCalendarContext(id);
   }
@@ -76,7 +77,7 @@ export class TenantsController {
   @Put(':id/calendar')
   @Roles(...ADMIN_ROLES)
   async updateCalendar(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateCalendarDto,
     @CurrentTenant() tenantId: string,
   ) {
@@ -87,7 +88,7 @@ export class TenantsController {
   @Post(':id/holidays')
   @Roles(...ADMIN_ROLES)
   async addHoliday(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: CreateHolidayDto,
     @CurrentTenant() tenantId: string,
   ) {
@@ -96,7 +97,7 @@ export class TenantsController {
   }
 
   @Get(':id/holidays')
-  async listHolidays(@Param('id') id: string, @CurrentTenant() tenantId: string) {
+  async listHolidays(@Param('id', new ParseUUIDPipe()) id: string, @CurrentTenant() tenantId: string) {
     assertOwnTenant(id, tenantId);
     return this.calendarService.listHolidays(id);
   }

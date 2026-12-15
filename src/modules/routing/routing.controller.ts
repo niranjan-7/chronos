@@ -1,6 +1,6 @@
 import { CurrentUser } from '../../common/decorators/current-user.decorator';
 import { Roles, SUPERVISOR_ROLES } from '../../common/decorators/roles.decorator';
-import { ForbiddenException } from '@nestjs/common';
+import { ForbiddenException, ParseUUIDPipe } from '@nestjs/common';
 import {
   Body,
   Controller,
@@ -39,7 +39,7 @@ export class RoutingController {
   @Roles(...SUPERVISOR_ROLES)
   @HttpCode(HttpStatus.OK)
   async registerAgentSkills(
-    @Param('id') agentId: string,
+    @Param('id', new ParseUUIDPipe()) agentId: string,
     @Body() dto: RegisterAgentSkillsDto,
   ) {
     const tenantId = this.getTenantId();
@@ -55,7 +55,7 @@ export class RoutingController {
   @Patch('agents/:id/status')
   @HttpCode(HttpStatus.OK)
   async updateAgentStatus(
-    @Param('id') agentId: string,
+    @Param('id', new ParseUUIDPipe()) agentId: string,
     @Body() dto: UpdateAgentStatusDto,
     @CurrentUser('userId') callerId?: string,
     @CurrentUser('roles') roles?: string[],

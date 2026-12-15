@@ -7,6 +7,7 @@ import {
   Param,
   Post,
   Query,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { AnalyticsService } from './analytics.service';
 import { AnalyticsMetricsService } from './services/analytics-metrics.service';
@@ -81,7 +82,7 @@ export class AnalyticsController {
   @HttpCode(HttpStatus.OK)
   async retryDeadLetterDelivery(
     @CurrentTenant() tenantId: string,
-    @Param('deliveryId') deliveryId: string,
+    @Param('deliveryId', new ParseUUIDPipe()) deliveryId: string,
   ) {
     return this.webhookService.retryDeadLetterJob(deliveryId, tenantId);
   }

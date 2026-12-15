@@ -136,4 +136,31 @@ describe('Auth hardening (HTTP, real guards)', () => {
     const agentToken = await tokenFor(tenantA, agentA);
     expect((await call(`/routing/agents/${agent2A}/status`, { method: 'PATCH', token: agentToken, body: { status: 'OFFLINE' } })).status).toBe(403);
   });
+
+  it('rejects malformed ids with 400 (not 500) on every id route', async () => {
+    const admin = await tokenFor(tenantA, adminA);
+    const bad = 'not-a-uuid';
+    const routes: [string, string][] = [
+      ['GET', `/tickets/${bad}`],
+      ['GET', `/tickets/${bad}/audit-logs`],
+      ['POST', `/tickets/${bad}/claim`],
+      ['POST', `/tickets/${bad}/transition`],
+      ['PATCH', `/tickets/${bad}`],
+      ['PATCH', `/routing/agents/${bad}/status`],
+      ['POST', `/routing/agents/${bad}/skills`],
+      ['GET', `/tenants/${bad}/calendar`],
+      ['GET', `/tenants/${bad}/holidays`],
+      ['GET', `/webhooks/endpoints/${bad}`],
+      ['POST', `/webhooks/dlq/${bad}/replay`],
+      ['POST', `/webhooks/endpoints/${bad}/replay-all`],
+      ['GET', `/sla/policies/${bad}`],
+    ];
+    for (const [method, path] of routes) {
+      const res = await call(path, { method, token: admin, body: method === 'GET' ? undefined : {} });
+      expect([method, path, res.status]).toEqual([method, path, 400]);
+    }
+    // a well-formed but unknown id is still a clean 404
+    const missing = await call(`/tickets/${uuidv4()}`, { token: admin });
+    expect(missing.status).toBe(404);
+  });
 });

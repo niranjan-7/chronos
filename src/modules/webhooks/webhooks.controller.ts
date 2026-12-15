@@ -10,6 +10,7 @@ import {
   Post,
   Query,
   UseGuards,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { CurrentTenant } from '../../common/decorators/current-tenant.decorator';
 import { WebhookDispatcherService } from './services/webhook-dispatcher.service';
@@ -44,7 +45,7 @@ export class WebhooksController {
   @Get('endpoints/:id')
   async getEndpoint(
     @CurrentTenant() tenantId: string,
-    @Param('id') endpointId: string,
+    @Param('id', new ParseUUIDPipe()) endpointId: string,
   ) {
     return this.dispatcherService.getEndpoint(tenantId, endpointId);
   }
@@ -52,7 +53,7 @@ export class WebhooksController {
   @Patch('endpoints/:id')
   async updateEndpoint(
     @CurrentTenant() tenantId: string,
-    @Param('id') endpointId: string,
+    @Param('id', new ParseUUIDPipe()) endpointId: string,
     @Body() dto: UpdateWebhookEndpointDto,
   ) {
     return this.dispatcherService.updateEndpoint(tenantId, endpointId, dto);
@@ -61,7 +62,7 @@ export class WebhooksController {
   @Delete('endpoints/:id')
   async deleteEndpoint(
     @CurrentTenant() tenantId: string,
-    @Param('id') endpointId: string,
+    @Param('id', new ParseUUIDPipe()) endpointId: string,
   ) {
     return this.dispatcherService.deleteEndpoint(tenantId, endpointId);
   }
@@ -91,7 +92,7 @@ export class WebhooksController {
   @HttpCode(HttpStatus.OK)
   async replayDeadLetterDelivery(
     @CurrentTenant() tenantId: string,
-    @Param('deliveryId') deliveryId: string,
+    @Param('deliveryId', new ParseUUIDPipe()) deliveryId: string,
   ) {
     return this.dispatcherService.replayDeadLetterDelivery(tenantId, deliveryId);
   }
@@ -103,7 +104,7 @@ export class WebhooksController {
   @HttpCode(HttpStatus.OK)
   async replayAllEndpointFailures(
     @CurrentTenant() tenantId: string,
-    @Param('id') endpointId: string,
+    @Param('id', new ParseUUIDPipe()) endpointId: string,
   ) {
     return this.dispatcherService.replayAllEndpointFailures(tenantId, endpointId);
   }
@@ -115,7 +116,7 @@ export class WebhooksController {
   @HttpCode(HttpStatus.OK)
   async resetCircuit(
     @CurrentTenant() tenantId: string,
-    @Param('id') endpointId: string,
+    @Param('id', new ParseUUIDPipe()) endpointId: string,
   ) {
     await this.circuitBreakerService.resetCircuit(tenantId, endpointId);
     return { success: true, message: `Circuit breaker reset to CLOSED for endpoint ${endpointId}` };
@@ -129,7 +130,7 @@ export class WebhooksController {
   @HttpCode(HttpStatus.OK)
   async tripCircuit(
     @CurrentTenant() tenantId: string,
-    @Param('id') endpointId: string,
+    @Param('id', new ParseUUIDPipe()) endpointId: string,
     @Body('reason') reason?: string,
   ) {
     await this.circuitBreakerService.tripCircuit(
@@ -149,7 +150,7 @@ export class WebhooksController {
   @HttpCode(HttpStatus.OK)
   async simulateFailures(
     @CurrentTenant() tenantId: string,
-    @Param('id') endpointId: string,
+    @Param('id', new ParseUUIDPipe()) endpointId: string,
     @Body('count') count?: number,
   ) {
     const failureCount = count ?? 10;

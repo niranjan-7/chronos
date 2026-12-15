@@ -8,6 +8,7 @@ import {
   Patch,
   Post,
   Query,
+  ParseUUIDPipe,
 } from '@nestjs/common';
 import { TicketsService } from './tickets.service';
 import { CreateTicketDto } from './dto/create-ticket.dto';
@@ -94,7 +95,7 @@ export class TicketsController {
   @Post(':id/claim')
   @HttpCode(HttpStatus.OK)
   async claimSpecificTicket(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: ClaimSpecificTicketDto,
     @CurrentUser('userId') currentUserId?: string,
     @CurrentUser('roles') roles?: string[],
@@ -109,7 +110,7 @@ export class TicketsController {
   @Post(':id/transition')
   @HttpCode(HttpStatus.OK)
   async transitionTicket(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: TransitionTicketDto,
     @CurrentUser('userId') currentUserId?: string,
     @CurrentUser('roles') roles?: string[],
@@ -135,21 +136,21 @@ export class TicketsController {
   }
 
   @Get(':id')
-  async getTicketById(@Param('id') id: string) {
+  async getTicketById(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.ticketsService.getTicketById(id);
   }
 
   @Patch(':id')
   @Roles(...SUPERVISOR_ROLES)
   async updateTicket(
-    @Param('id') id: string,
+    @Param('id', new ParseUUIDPipe()) id: string,
     @Body() dto: UpdateTicketDto,
   ) {
     return this.ticketsService.updateTicket(id, dto);
   }
 
   @Get(':id/audit-logs')
-  async getAuditLogs(@Param('id') id: string) {
+  async getAuditLogs(@Param('id', new ParseUUIDPipe()) id: string) {
     return this.ticketsService.getAuditLogs(id);
   }
 }
