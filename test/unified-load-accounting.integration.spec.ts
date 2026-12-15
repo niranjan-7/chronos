@@ -11,6 +11,7 @@ import { TicketsService } from '../src/modules/tickets/tickets.service';
 import { RoutingRedisService } from '../src/modules/routing/services/routing-redis.service';
 import { RoutingService } from '../src/modules/routing/routing.service';
 import { RoutingEventListener } from '../src/modules/routing/listeners/routing-event.listener';
+import { OutboxRelayService } from '../src/modules/outbox/services/outbox-relay.service';
 import { TICKET_TRANSITIONED_EVENT } from '../src/common/events/domain-event.constants';
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -22,6 +23,7 @@ describe('Unified Redis load accounting across pull-claim and auto-push paths', 
   let ticketsService: TicketsService;
   let redisSvc: RoutingRedisService;
   let routing: RoutingService;
+  let relay: OutboxRelayService;
 
   let tenantId: string;
   let agentId: string;
@@ -43,7 +45,19 @@ describe('Unified Redis load accounting across pull-claim and auto-push paths', 
       },
     });
 
+  // The outbox relay is the single publisher of ticket events, so let it publish before checking Redis.
+  const settleOutbox = async () => {
+    for (let i = 0; i < 100; i++) {
+      await relay.processPendingEvents();
+      const open = await prisma.outboxEvent.count({ where: { tenantId, status: { in: ['PENDING', 'PROCESSING'] } } });
+      if (open === 0) return;
+      await sleep(30);
+    }
+    throw new Error('outbox did not drain');
+  };
+
   const waitForLoad = async (expected: number) => {
+    await settleOutbox();
     for (let i = 0; i < 40; i++) {
       if ((await redisSvc.getAgentActiveLoad(tenantId, agentId)) === expected) return;
       await sleep(50);
@@ -68,6 +82,15 @@ describe('Unified Redis load accounting across pull-claim and auto-push paths', 
     routing = new RoutingService(prisma, repo, cls, redisSvc);
     const listener = new RoutingEventListener(routing, prisma);
     emitter.on(TICKET_TRANSITIONED_EVENT, (e) => listener.handleTicketTransitioned(e));
+    relay = new OutboxRelayService(
+      prisma,
+      { get: () => undefined } as any,
+      { addBulk: jest.fn().mockResolvedValue([]), getJob: jest.fn().mockResolvedValue(null) } as any,
+      { resolvePolicyForTicket: jest.fn().mockResolvedValue(null) } as any,
+      { calculateElapsedBusinessMs: jest.fn().mockReturnValue(0), calculateDeadlines: jest.fn() } as any,
+      { getTenantCalendarContext: jest.fn().mockResolvedValue({ calendar: {}, holidays: [] }) } as any,
+      emitter,
+    );
 
     const tenant = await prisma.tenant.create({ data: { name: 'ULA', slug: `ula-${Date.now()}` } });
     tenantId = tenant.id;
@@ -86,6 +109,7 @@ describe('Unified Redis load accounting across pull-claim and auto-push paths', 
   });
 
   afterAll(async () => {
+    await relay.onModuleDestroy();
     const keys = await redis.keys(`tenant:${tenantId}:*`);
     if (keys.length) await redis.del(...keys);
     await prisma.ticketAuditLog.deleteMany({ where: { tenantId } });

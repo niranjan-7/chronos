@@ -12,19 +12,17 @@ import { UpdateTicketDto } from './dto/update-ticket.dto';
 import { ClaimNextTicketDto, ClaimSpecificTicketDto } from './dto/claim-ticket.dto';
 import { TransitionTicketDto } from './dto/transition-ticket.dto';
 import { PrismaService } from '../../common/database/prisma.service';
-import {
-  TICKET_CREATED_EVENT,
-  TICKET_TRANSITIONED_EVENT,
-} from '../../common/events/domain-event.constants';
-import {
-  TicketCreatedEvent,
-  TicketTransitionedEvent,
-} from '../../common/events/ticket.events';
 
 const SUPERVISOR_ROLES = ['TENANT_ADMIN', 'SUPERVISOR', 'SYSTEM'];
 
 @Injectable()
 export class TicketsService {
+  /**
+   * NOTE: this service never publishes ticket domain events. Every mutation writes an outbox row in the
+   * same transaction and the OutboxRelayService is the single publisher of `ticket.created` /
+   * `ticket.transitioned` (publishing here as well made every listener see each change twice).
+   * `eventEmitter` is kept for constructor compatibility.
+   */
   constructor(
     private readonly ticketsRepository: TicketsRepository,
     private readonly prisma: PrismaService,
@@ -125,19 +123,6 @@ export class TicketsService {
       dto.requiredSkills,
     );
 
-    if (result.claimed && result.ticket) {
-      this.eventEmitter.emit(
-        TICKET_TRANSITIONED_EVENT,
-        new TicketTransitionedEvent(
-          result.ticket.tenantId,
-          result.ticket.id,
-          TicketStatus.OPEN,
-          TicketStatus.ASSIGNED,
-          agentId,
-          'Claimed next available ticket',
-        ),
-      );
-    }
 
     return result;
   }
@@ -155,17 +140,6 @@ export class TicketsService {
 
     const ticket = await this.ticketsRepository.claimSpecificTicket(ticketId, agentId);
 
-    this.eventEmitter.emit(
-      TICKET_TRANSITIONED_EVENT,
-      new TicketTransitionedEvent(
-        ticket.tenantId,
-        ticket.id,
-        TicketStatus.OPEN,
-        TicketStatus.ASSIGNED,
-        agentId,
-        'Claimed specific ticket',
-      ),
-    );
 
     return ticket;
   }
@@ -204,17 +178,6 @@ export class TicketsService {
       assignedAgentId: dto.assignedAgentId,
     });
 
-    this.eventEmitter.emit(
-      TICKET_TRANSITIONED_EVENT,
-      new TicketTransitionedEvent(
-        updated.tenantId,
-        updated.id,
-        previousStatus,
-        dto.status,
-        authenticatedUserId,
-        dto.reason,
-      ),
-    );
 
     return updated;
   }
