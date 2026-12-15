@@ -92,6 +92,38 @@ end
 return newLoad
 `;
 
+/**
+ * Authoritative load reconciliation: sets an agent's active load to the value counted from PostgreSQL
+ * and re-scores / removes the agent in every skill ZSET, atomically.
+ * KEYS[1] load key, KEYS[2] info key; ARGV[1] tenantId, ARGV[2] agentId, ARGV[3] load
+ */
+export const SET_AGENT_LOAD_LUA = `
+local loadKey = KEYS[1]
+local infoKey = KEYS[2]
+local tenantId = ARGV[1]
+local agentId = ARGV[2]
+local load = tonumber(ARGV[3]) or 0
+if load < 0 then load = 0 end
+redis.call('SET', loadKey, load)
+
+local status = redis.call('HGET', infoKey, 'status')
+local maxCapacity = tonumber(redis.call('HGET', infoKey, 'max_capacity')) or 5
+local allSkillsStr = redis.call('HGET', infoKey, 'all_skills')
+if allSkillsStr then
+    for s in string.gmatch(allSkillsStr, "([^,]+)") do
+        local zsetKey = 'tenant:' .. tenantId .. ':skill:' .. s .. ':agents'
+        if status == 'ONLINE' and load < maxCapacity then
+            local prof = tonumber(redis.call('HGET', infoKey, 'prof:' .. s)) or 1
+            local score = (prof * 100) + (((maxCapacity - load) / maxCapacity) * 50)
+            redis.call('ZADD', zsetKey, score, agentId)
+        else
+            redis.call('ZREM', zsetKey, agentId)
+        end
+    end
+end
+return load
+`;
+
 export const getSkillZsetKey = (tenantId: string, skill: string): string =>
   `tenant:${tenantId}:skill:${skill}:agents`;
 

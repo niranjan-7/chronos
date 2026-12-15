@@ -29,6 +29,7 @@ describe('RoutingService (Unit)', () => {
       ticket: {
         findFirst: jest.fn(),
         update: jest.fn(),
+        count: jest.fn().mockResolvedValue(0),
       },
       agentSkill: {
         upsert: jest.fn(),
@@ -55,6 +56,7 @@ describe('RoutingService (Unit)', () => {
       syncAgentProfile: jest.fn().mockResolvedValue(undefined),
       claimBestAgent: jest.fn(),
       freeAgentCapacity: jest.fn(),
+      setAgentLoad: jest.fn().mockResolvedValue(0),
       incrementAgentLoad: jest.fn().mockResolvedValue(1),
       getAgentActiveLoad: jest.fn().mockResolvedValue(0),
       getAgentSkillScore: jest.fn().mockResolvedValue(550),
@@ -144,7 +146,7 @@ describe('RoutingService (Unit)', () => {
         agentSkills: [{ skill: 'voice_webrtc', proficiency: 3 }],
       });
       mockPrisma.user.update.mockResolvedValue({});
-      mockRoutingRedis.freeAgentCapacity.mockResolvedValue(0);
+      mockPrisma.ticket.count.mockResolvedValue(0);
       mockPrisma.agentSkill.findMany.mockResolvedValue([{ skill: 'voice_webrtc', proficiency: 3 }]);
       mockPrisma.$queryRaw.mockResolvedValue([]);
 
@@ -163,7 +165,7 @@ describe('RoutingService (Unit)', () => {
         }),
       );
       // Online triggers handleCapacityFreed
-      expect(mockRoutingRedis.freeAgentCapacity).toHaveBeenCalledWith(tenantId, agentId);
+      expect(mockRoutingRedis.setAgentLoad).toHaveBeenCalledWith(tenantId, agentId, 0);
     });
   });
 
@@ -207,11 +209,26 @@ describe('RoutingService (Unit)', () => {
         assignedAgentId: agentId,
         reason: expect.stringContaining('Auto-routed via skill ZSET'),
       });
+      expect(mockRoutingRedis.setAgentLoad).toHaveBeenCalledWith(tenantId, agentId, 0);
       expect(result).toEqual({
         routed: true,
         agentId,
         ticketId,
       });
+    });
+
+    it('should resync Redis load and rethrow if the DB transition fails after the Lua claim', async () => {
+      mockPrisma.ticket.findFirst.mockResolvedValue({
+        id: ticketId,
+        ticketNumber: 'TCK-001',
+        status: TicketStatus.OPEN,
+        requiredSkills: ['billing'],
+      });
+      mockRoutingRedis.claimBestAgent.mockResolvedValue(agentId);
+      mockTicketsRepo.transitionTicketStatus.mockRejectedValue(new Error('db down'));
+
+      await expect(service.autoRouteTicket(tenantId, ticketId, ['billing'])).rejects.toThrow('db down');
+      expect(mockRoutingRedis.setAgentLoad).toHaveBeenCalledWith(tenantId, agentId, 0);
     });
 
     it('should fall back to overflow queue if all agents are at max capacity (nil from Lua)', async () => {
@@ -239,22 +256,22 @@ describe('RoutingService (Unit)', () => {
   });
 
   describe('handleCapacityFreed', () => {
-    it('should free capacity in Redis and return NO_WAITING_OVERFLOW_TICKETS if queue is empty', async () => {
-      mockRoutingRedis.freeAgentCapacity.mockResolvedValue(1);
+    it('should recount load from PostgreSQL and return NO_WAITING_OVERFLOW_TICKETS if queue is empty', async () => {
+      mockPrisma.ticket.count.mockResolvedValue(1);
       mockPrisma.agentSkill.findMany.mockResolvedValue([{ skill: 'billing', proficiency: 5 }]);
       mockPrisma.$queryRaw.mockResolvedValue([]);
 
       const result = await service.handleCapacityFreed(tenantId, agentId);
 
-      expect(mockRoutingRedis.freeAgentCapacity).toHaveBeenCalledWith(tenantId, agentId);
+      expect(mockRoutingRedis.setAgentLoad).toHaveBeenCalledWith(tenantId, agentId, 1);
       expect(result).toEqual({
         assigned: false,
         reason: 'NO_WAITING_OVERFLOW_TICKETS',
       });
     });
 
-    it('should lock waiting ticket with SKIP LOCKED, assign it, and re-increment agent load', async () => {
-      mockRoutingRedis.freeAgentCapacity.mockResolvedValue(0);
+    it('should lock waiting ticket with SKIP LOCKED, assign it, and resync agent load', async () => {
+      mockPrisma.ticket.count.mockResolvedValueOnce(0).mockResolvedValueOnce(1);
       mockPrisma.agentSkill.findMany.mockResolvedValue([{ skill: 'billing', proficiency: 5 }]);
       const waitingTicket = {
         id: ticketId,
@@ -273,7 +290,7 @@ describe('RoutingService (Unit)', () => {
         assignedAgentId: agentId,
         reason: expect.stringContaining('Auto-assigned from overflow pool'),
       });
-      expect(mockRoutingRedis.incrementAgentLoad).toHaveBeenCalledWith(tenantId, agentId);
+      expect(mockRoutingRedis.setAgentLoad).toHaveBeenLastCalledWith(tenantId, agentId, 1);
       expect(result).toEqual({
         assigned: true,
         ticketId,

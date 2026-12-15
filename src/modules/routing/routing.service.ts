@@ -179,12 +179,19 @@ export class RoutingService {
 
       if (winningAgentId) {
         // 2. Winner found: atomically transition ticket in DB
-        await this.ticketsRepository.transitionTicketStatus({
-          ticketId: ticket.id,
-          targetStatus: TicketStatus.ASSIGNED,
-          assignedAgentId: winningAgentId,
-          reason: `Auto-routed via skill ZSET [${primarySkill}] and atomic Redis Lua claim`,
-        });
+        try {
+          await this.ticketsRepository.transitionTicketStatus({
+            ticketId: ticket.id,
+            targetStatus: TicketStatus.ASSIGNED,
+            assignedAgentId: winningAgentId,
+            reason: `Auto-routed via skill ZSET [${primarySkill}] and atomic Redis Lua claim`,
+          });
+        } catch (err) {
+          // The Lua claim already incremented Redis load; resync from PostgreSQL so it cannot leak.
+          await this.reconcileAgentLoad(tenantId, winningAgentId).catch(() => undefined);
+          throw err;
+        }
+        await this.reconcileAgentLoad(tenantId, winningAgentId);
 
         this.logger.log(
           `[RoutingService] Ticket ${ticket.ticketNumber} auto-routed to best agent ${winningAgentId} (Skill: ${primarySkill})`,
@@ -218,6 +225,43 @@ export class RoutingService {
     });
   }
 
+  /** Statuses that consume an agent's concurrent-ticket capacity (ON_HOLD frees it). */
+  static readonly CAPACITY_CONSUMING_STATUSES: TicketStatus[] = [
+    TicketStatus.ASSIGNED,
+    TicketStatus.IN_PROGRESS,
+  ];
+
+  /**
+   * Recounts an agent's active tickets in PostgreSQL and writes that value to Redis, re-scoring
+   * the agent's skill ZSET entries. Safe to call any number of times.
+   */
+  async reconcileAgentLoad(tenantId: string, agentId: string): Promise<number> {
+    const active = await this.prisma.ticket.count({
+      where: {
+        tenantId,
+        assignedAgentId: agentId,
+        status: { in: RoutingService.CAPACITY_CONSUMING_STATUSES },
+      },
+    });
+    await this.routingRedisService.setAgentLoad(tenantId, agentId, active);
+    return active;
+  }
+
+  /**
+   * Reconciles every agent that has skills (periodic self-heal against drift, e.g. crashes between
+   * a Redis claim and the database commit).
+   */
+  async reconcileAllAgentLoads(): Promise<number> {
+    const agents = await this.prisma.user.findMany({
+      where: { agentSkills: { some: {} } },
+      select: { id: true, tenantId: true },
+    });
+    for (const a of agents) {
+      await this.reconcileAgentLoad(a.tenantId, a.id);
+    }
+    return agents.length;
+  }
+
   /**
    * Handles capacity freed when an agent completes or pauses a ticket.
    * Decrements Redis load, recalculates ZSET scores, and pulls highest-priority
@@ -228,8 +272,9 @@ export class RoutingService {
     agentId: string,
   ): Promise<{ assigned: boolean; ticketId?: string; reason?: string }> {
     return this.withTenantContext(tenantId, async () => {
-      // 1. Decrement load and restore candidate score in Redis
-      const newLoad = await this.routingRedisService.freeAgentCapacity(tenantId, agentId);
+      // 1. Recount active load from PostgreSQL (source of truth) and restore candidate score in Redis.
+      //    Recounting (instead of DECR) is idempotent, so duplicate or spurious events cannot drift the counter.
+      const newLoad = await this.reconcileAgentLoad(tenantId, agentId);
 
       this.logger.debug(
         `[RoutingService] Agent ${agentId} capacity freed (New active load: ${newLoad})`,
@@ -283,8 +328,8 @@ export class RoutingService {
         reason: `Auto-assigned from overflow pool on capacity freed (Priority: ${waitingTicket.priority})`,
       });
 
-      // 5. Re-increment agent active load in Redis
-      await this.routingRedisService.incrementAgentLoad(tenantId, agentId);
+      // 5. Resync load now that the overflow ticket is assigned
+      await this.reconcileAgentLoad(tenantId, agentId);
 
       this.logger.log(
         `[RoutingService OVERFLOW PULL] Ticket ${waitingTicket.ticket_number} [${waitingTicket.priority}] auto-assigned to agent ${agentId} on freed capacity`,

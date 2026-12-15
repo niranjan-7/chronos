@@ -3,10 +3,12 @@ import { OnEvent } from '@nestjs/event-emitter';
 import {
   AGENT_CAPACITY_FREED_EVENT,
   TICKET_CREATED_EVENT,
+  TICKET_TRANSITIONED_EVENT,
 } from '../../../common/events/domain-event.constants';
 import {
   AgentCapacityFreedEvent,
   TicketCreatedEvent,
+  TicketTransitionedEvent,
 } from '../../../common/events/ticket.events';
 import { RoutingService } from '../routing.service';
 import { PrismaService } from '../../../common/database/prisma.service';
@@ -43,6 +45,25 @@ export class RoutingEventListener {
       }
     } catch (err: any) {
       this.logger.error(`Error in handleTicketCreated routing: ${err.message}`, err.stack);
+    }
+  }
+
+  /**
+   * Any status/assignment change (pull claim, auto-route, hold, resolve...) resyncs the assignee's
+   * Redis load from PostgreSQL so both claim paths share one source of truth.
+   */
+  @OnEvent(TICKET_TRANSITIONED_EVENT)
+  async handleTicketTransitioned(event: TicketTransitionedEvent): Promise<void> {
+    try {
+      const ticket = await this.prisma.ticket.findFirst({
+        where: { id: event.ticketId, tenantId: event.tenantId },
+        select: { assignedAgentId: true },
+      });
+      if (ticket?.assignedAgentId) {
+        await this.routingService.reconcileAgentLoad(event.tenantId, ticket.assignedAgentId);
+      }
+    } catch (err: any) {
+      this.logger.error(`Error reconciling agent load: ${err.message}`, err.stack);
     }
   }
 

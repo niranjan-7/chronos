@@ -8,6 +8,7 @@ import {
   getAgentInfoKey,
   getAgentLoadKey,
   getSkillZsetKey,
+  SET_AGENT_LOAD_LUA,
 } from '../routing.constants';
 
 export interface AgentSkillProfile {
@@ -149,6 +150,23 @@ export class RoutingRedisService {
     }
 
     return newLoad;
+  }
+
+  /**
+   * Sets the agent's active load to a value counted from PostgreSQL (the source of truth) and
+   * atomically re-scores the agent in all skill ZSETs. Idempotent; heals any drift.
+   */
+  async setAgentLoad(tenantId: string, agentId: string, load: number): Promise<number> {
+    const result = await this.redis.eval(
+      SET_AGENT_LOAD_LUA,
+      2,
+      getAgentLoadKey(tenantId, agentId),
+      getAgentInfoKey(tenantId, agentId),
+      tenantId,
+      agentId,
+      String(load),
+    );
+    return typeof result === 'number' ? result : parseInt(String(result), 10) || 0;
   }
 
   /**

@@ -26,9 +26,21 @@ describe('Master UI Actions & Combinations Matrix (Integration)', () => {
   const sarahChenId = '00000000-0000-4000-8000-000000000002';
   const davidKimId = '00000000-0000-4000-8000-000000000003';
 
+  // Pull claims enforce max_concurrent_tickets. The shared dev database accumulates assigned tickets from
+  // other suites, so lift the limit for the seeded agents during this suite and restore it afterwards.
+  const originalCapacity = new Map<string, number>();
+
   beforeAll(async () => {
     prisma = new PrismaService();
     await prisma.$connect();
+
+    for (const id of [sarahChenId, davidKimId]) {
+      const u = await prisma.user.findUnique({ where: { id }, select: { maxConcurrentTickets: true } });
+      if (u) {
+        originalCapacity.set(id, u.maxConcurrentTickets);
+        await prisma.user.update({ where: { id }, data: { maxConcurrentTickets: 100000 } });
+      }
+    }
 
     redis = new Redis({
       host: process.env.REDIS_HOST || 'localhost',
@@ -46,6 +58,9 @@ describe('Master UI Actions & Combinations Matrix (Integration)', () => {
   });
 
   afterAll(async () => {
+    for (const [id, max] of originalCapacity) {
+      await prisma.user.update({ where: { id }, data: { maxConcurrentTickets: max } });
+    }
     await prisma.$disconnect();
     redis.disconnect();
   });

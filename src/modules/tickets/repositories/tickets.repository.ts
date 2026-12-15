@@ -39,6 +39,32 @@ export class TicketsRepository extends TenantAwareRepository<
   }
 
   /**
+   * Enforces the agent's max_concurrent_tickets for pull claims. Takes a per-agent advisory lock so two
+   * simultaneous claims by the same agent cannot both pass the check. Must run inside the claim transaction.
+   * Returns true when the agent has headroom.
+   */
+  private async agentHasCapacity(
+    tx: Prisma.TransactionClient,
+    tenantId: string,
+    agentId: string,
+  ): Promise<boolean> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${agentId}, 0))`;
+    const agent = await tx.user.findFirst({
+      where: { id: agentId, tenantId },
+      select: { maxConcurrentTickets: true },
+    });
+    if (!agent) return false;
+    const active = await tx.ticket.count({
+      where: {
+        tenantId,
+        assignedAgentId: agentId,
+        status: { in: [TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS] },
+      },
+    });
+    return active < agent.maxConcurrentTickets;
+  }
+
+  /**
    * Atomically claims the next available OPEN ticket using PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED`.
    * Guarantees non-blocking execution: concurrent transactions skip locked rows immediately.
    */
@@ -50,6 +76,13 @@ export class TicketsRepository extends TenantAwareRepository<
     const tenantId = this.getTenantId();
 
     return this.prisma.$transaction(async (tx) => {
+      if (!(await this.agentHasCapacity(tx, tenantId, agentId))) {
+        return {
+          claimed: false,
+          message: 'Agent is at max concurrent ticket capacity (or not found in this tenant).',
+        };
+      }
+
       // 1. Atomically query and lock candidate row with SKIP LOCKED
       const hasSkills = requiredSkills && requiredSkills.length > 0;
 
@@ -211,6 +244,12 @@ export class TicketsRepository extends TenantAwareRepository<
     const tenantId = this.getTenantId();
 
     return this.prisma.$transaction(async (tx) => {
+      if (!(await this.agentHasCapacity(tx, tenantId, agentId))) {
+        throw new ConflictException(
+          `Agent '${agentId}' is at max concurrent ticket capacity (or not found in this tenant).`,
+        );
+      }
+
       // 1. Attempt non-blocking row acquisition
       const rows = await tx.$queryRaw<LockedTicketRow[]>`
         SELECT id, ticket_number, priority, status, assigned_agent_id
