@@ -163,4 +163,34 @@ describe('Auth hardening (HTTP, real guards)', () => {
     const missing = await call(`/tickets/${uuidv4()}`, { token: admin });
     expect(missing.status).toBe(404);
   });
+
+  it('manages holidays: admins add and delete, ids are tenant-scoped, agents are refused', async () => {
+    const admin = await tokenFor(tenantA, adminA);
+    const agent = await tokenFor(tenantA, agentA);
+
+    const created = await call(`/tenants/${tenantA}/holidays`, {
+      method: 'POST', token: admin, body: { name: 'Founders Day', date: '2031-03-03', isFullDay: true },
+    });
+    expect(created.status).toBe(201);
+    const holiday = (await created.json()) as { id: string; name: string; date: string };
+    expect(holiday).toMatchObject({ name: 'Founders Day', date: '2031-03-03' });
+
+    // an agent can read but not delete
+    expect((await call(`/tenants/${tenantA}/holidays`, { token: agent })).status).toBe(200);
+    expect((await call(`/tenants/${tenantA}/holidays/${holiday.id}`, { method: 'DELETE', token: agent })).status).toBe(403);
+
+    // another tenant's admin can neither delete it through their own path (404) nor through ours (403)
+    const adminB = uuidv4();
+    await prisma.user.create({ data: { id: adminB, tenantId: tenantB, email: `adminb-${run}@h.test`, name: 'Admin B', role: 'TENANT_ADMIN' } });
+    const tokenB = await tokenFor(tenantB, adminB);
+    expect((await call(`/tenants/${tenantB}/holidays/${holiday.id}`, { method: 'DELETE', token: tokenB })).status).toBe(404);
+    expect((await call(`/tenants/${tenantA}/holidays/${holiday.id}`, { method: 'DELETE', token: tokenB })).status).toBe(403);
+    expect(await prisma.tenantHoliday.count({ where: { id: holiday.id } })).toBe(1); // still there
+
+    // the owner deletes it; a repeat is a clean 404, a malformed id a 400
+    expect((await call(`/tenants/${tenantA}/holidays/${holiday.id}`, { method: 'DELETE', token: admin })).status).toBe(200);
+    expect(await prisma.tenantHoliday.count({ where: { id: holiday.id } })).toBe(0);
+    expect((await call(`/tenants/${tenantA}/holidays/${holiday.id}`, { method: 'DELETE', token: admin })).status).toBe(404);
+    expect((await call(`/tenants/${tenantA}/holidays/not-a-uuid`, { method: 'DELETE', token: admin })).status).toBe(400);
+  });
 });

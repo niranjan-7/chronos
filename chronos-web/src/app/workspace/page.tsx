@@ -23,7 +23,7 @@ const NO_TICKETS: Ticket[] = [];
 
 export default function WorkspacePage() {
   const queryClient = useQueryClient();
-  const { activeTenant, activePersona, setAgentStatus, token } = useTenantStore();
+  const { activeTenant, activePersona, setAgentStatus, statusError, token } = useTenantStore();
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [claimError, setClaimError] = useState<string | null>(null);
 
@@ -152,6 +152,7 @@ export default function WorkspacePage() {
                       <button
                         key={status}
                         onClick={() => setAgentStatus(status)}
+                        aria-pressed={isCurrent}
                         className={`px-2 py-0.5 text-[10px] font-mono font-medium rounded-md transition-colors cursor-pointer ${
                           isCurrent
                             ? status === 'ONLINE'
@@ -168,6 +169,12 @@ export default function WorkspacePage() {
                   })}
                 </div>
               </div>
+
+              {statusError && (
+                <p role="alert" className="text-[11px] text-rose-400 font-mono">
+                  {statusError}
+                </p>
+              )}
 
               {/* Skills with Proficiency Stars */}
               <div className="flex flex-wrap items-center gap-2 pt-0.5">

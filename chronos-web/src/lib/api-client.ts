@@ -184,3 +184,10 @@ export async function fetchTicketAuditLogs(ticketId: string, currentStatus: Tick
   const { data } = await apiClient.get<RawAuditLog[]>(`/tickets/${ticketId}/audit-logs`);
   return toTimelineEntries(Array.isArray(data) ? data : [], currentStatus);
 }
+
+/** The server's own message for a failed request (validation, 403, SSRF refusal, ...), else a fallback. */
+export function apiErrorMessage(err: unknown, fallback: string): string {
+  const message = (err as { response?: { data?: { message?: string | string[] } } })?.response?.data?.message;
+  if (Array.isArray(message)) return message.join(', ');
+  return message || fallback;
+}

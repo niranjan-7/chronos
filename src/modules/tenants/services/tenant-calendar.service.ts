@@ -1,4 +1,4 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../../common/database/prisma.service';
 import {
   CalendarDefinition,
@@ -102,6 +102,15 @@ export class TenantCalendarService {
         endTime: dto.endTime,
       },
     });
+  }
+
+  async removeHoliday(tenantId: string, holidayId: string) {
+    // tenantId in the filter keeps one tenant from deleting another's holiday even with a guessed id
+    const result = await this.prisma.tenantHoliday.deleteMany({ where: { id: holidayId, tenantId } });
+    if (result.count === 0) {
+      throw new NotFoundException(`Holiday '${holidayId}' not found in current tenant.`);
+    }
+    return { deleted: true, id: holidayId };
   }
 
   async listHolidays(tenantId: string) {

@@ -1,5 +1,6 @@
 import {
   Body,
+  Delete,
   ForbiddenException,
   Controller,
   Get,
@@ -94,6 +95,17 @@ export class TenantsController {
   ) {
     assertOwnTenant(id, tenantId);
     return this.calendarService.addHoliday(id, dto);
+  }
+
+  @Delete(':id/holidays/:holidayId')
+  @Roles(...ADMIN_ROLES)
+  async removeHoliday(
+    @Param('id', new ParseUUIDPipe()) id: string,
+    @Param('holidayId', new ParseUUIDPipe()) holidayId: string,
+    @CurrentTenant() tenantId: string,
+  ) {
+    assertOwnTenant(id, tenantId);
+    return this.calendarService.removeHoliday(id, holidayId);
   }
 
   @Get(':id/holidays')

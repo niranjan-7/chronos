@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { DEFAULT_TENANTS, fetchAccessToken } from '../lib/tokens';
-import { Persona, Tenant, TenantContextState } from '../types/tenant';
-import { updateApiClientContext } from '../lib/api-client';
+import { AgentStatus, Persona, Tenant, TenantContextState } from '../types/tenant';
+import { apiClient, updateApiClientContext } from '../lib/api-client';
 
 /**
  * Fetches a server-issued token. On failure the active context is left unchanged (switching without a
@@ -17,6 +17,29 @@ async function tryFetchToken(tenantId: string, userId: string): Promise<string |
   }
 }
 
+function errorMessage(err: unknown, fallback: string): string {
+  const message = (err as { response?: { data?: { message?: string | string[] } } })?.response?.data?.message;
+  if (Array.isArray(message)) return message.join(', ');
+  return message || fallback;
+}
+
+/**
+ * The persona list is static demo metadata, but an agent's availability is real state kept by the API (it
+ * drives routing). After signing in, take the status from the server so a reload shows what routing sees.
+ * Requires the API client to already hold the new token.
+ */
+async function withServerStatus(persona: Persona): Promise<Persona> {
+  try {
+    const { data } = await apiClient.get<{ status?: string }>('/users/me');
+    const s = data?.status;
+    if (s === 'ONLINE' || s === 'BUSY' || s === 'OFFLINE') return { ...persona, status: s };
+    if (s === 'AWAY') return { ...persona, status: 'BUSY' }; // the UI has no AWAY state
+  } catch {
+    /* keep the demo default */
+  }
+  return persona;
+}
+
 export const useTenantStore = create<TenantContextState>((set, get) => {
   const initialTenant = DEFAULT_TENANTS[0];
   const initialPersona = initialTenant.personas[0];
@@ -26,6 +49,7 @@ export const useTenantStore = create<TenantContextState>((set, get) => {
     activePersona: initialPersona,
     token: '',
     authError: null,
+    statusError: null,
 
     setTenant: async (tenant: Tenant) => {
       const currentPersona = get().activePersona;
@@ -39,11 +63,14 @@ export const useTenantStore = create<TenantContextState>((set, get) => {
         return;
       }
       updateApiClientContext(tenant.id, token);
+      const live = await withServerStatus(persona);
 
       set({
         activeTenant: tenant,
-        activePersona: persona,
+        activePersona: live,
         token,
+        authError: null,
+        statusError: null,
       });
     },
 
@@ -55,21 +82,35 @@ export const useTenantStore = create<TenantContextState>((set, get) => {
         return;
       }
       updateApiClientContext(activeTenant.id, token);
+      const live = await withServerStatus(persona);
 
       set({
-        activePersona: persona,
+        activePersona: live,
         token,
+        authError: null,
+        statusError: null,
       });
     },
 
-    setAgentStatus: (status) => {
-      const currentPersona = get().activePersona;
-      set({
-        activePersona: {
-          ...currentPersona,
-          status,
-        },
-      });
+    /**
+     * Changes the signed-in agent's availability for real (PATCH /routing/agents/:id/status). The toggle updates
+     * immediately, and is rolled back with an error message if the API refuses; it never pretends to succeed.
+     */
+    setAgentStatus: async (status: AgentStatus) => {
+      const persona = get().activePersona;
+      const previous = persona.status;
+      set({ activePersona: { ...persona, status }, statusError: null });
+      try {
+        await apiClient.patch(`/routing/agents/${persona.id}/status`, { status });
+      } catch (err) {
+        // only undo if the user is still on the same persona
+        if (get().activePersona.id === persona.id) {
+          set({
+            activePersona: { ...get().activePersona, status: previous },
+            statusError: errorMessage(err, 'Could not update your status.'),
+          });
+        }
+      }
     },
 
     switchTenantAndPersona: async (tenant: Tenant, persona?: Persona) => {
@@ -80,11 +121,14 @@ export const useTenantStore = create<TenantContextState>((set, get) => {
         return;
       }
       updateApiClientContext(tenant.id, token);
+      const live = await withServerStatus(targetPersona);
 
       set({
         activeTenant: tenant,
-        activePersona: targetPersona,
+        activePersona: live,
         token,
+        authError: null,
+        statusError: null,
       });
     },
   };

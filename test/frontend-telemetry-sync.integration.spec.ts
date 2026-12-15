@@ -5,8 +5,20 @@ import { useTelemetryStore } from '../chronos-web/src/stores/telemetry-store';
 import { SlaWarRoomAlert, TicketAssignmentEvent } from '../chronos-web/src/types/telemetry';
 
 describe('Phase 10: Frontend Architecture, Tenant Context Switcher & Telemetry Sync (Integration)', () => {
+  // Signing in also reads the user's real availability from /users/me; no API runs in this suite, so answer locally
+  // (otherwise each sign-in waits for a connection failure).
+  const stubUsersMe = () => {
+    apiClient.defaults.adapter = async (config) => ({
+      data: { status: 'ONLINE' },
+      status: 200,
+      statusText: 'OK',
+      headers: {},
+      config,
+    });
+  };
   const fetchMock = jest.fn();
   beforeAll(() => {
+    stubUsersMe();
     (global as any).fetch = fetchMock;
   });
   beforeEach(() => {

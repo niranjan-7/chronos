@@ -38,6 +38,7 @@ test.describe('admin pages', () => {
     await page.getByRole('button', { name: 'Save Policy' }).click();
     // the API answers 403 for agents; the page must not claim a database save happened
     await expect(page.getByText('successfully saved to database')).toHaveCount(0);
+    await expect(page.getByRole('alert').filter({ hasText: 'Not saved' })).toBeVisible(); // and says so
   });
 
   test('the webhooks console loads for the active tenant', async ({ page }) => {

@@ -15,6 +15,7 @@ import {
   Calculator,
   Save,
   CheckCircle2,
+  AlertTriangle,
   Sparkles,
 } from 'lucide-react';
 import {
@@ -25,7 +26,7 @@ import {
   isCurrentlyInBusinessHours,
   calculateBusinessDeadlines,
 } from '../../../lib/calendar-calculator';
-import { apiClient } from '../../../lib/api-client';
+import { apiClient, apiErrorMessage } from '../../../lib/api-client';
 
 const TIMEZONE_OPTIONS = [
   { value: 'America/New_York', label: 'America/New_York (EST/EDT, UTC-5)' },
@@ -55,19 +56,13 @@ const DAYS: { key: DayOfWeek; label: string }[] = [
 ];
 
 export default function CalendarsPage() {
-  const { activeTenant } = useTenantStore();
+  const { activeTenant, token } = useTenantStore();
 
   const [timezone, setTimezone] = useState<string>('America/New_York');
   const [currentTimeLocal, setCurrentTimeLocal] = useState<string>('');
   const [schedule, setSchedule] = useState<WeeklySchedule>(DEFAULT_WEEKLY_SCHEDULE);
-  const [holidays, setHolidays] = useState<HolidayDefinition[]>([
-    { name: "New Year's Day", date: '2026-01-01', isFullDay: true },
-    { name: 'Memorial Day', date: '2026-05-25', isFullDay: true },
-    { name: 'Independence Day', date: '2026-07-04', isFullDay: true },
-    { name: 'Labor Day', date: '2026-09-07', isFullDay: true },
-    { name: 'Thanksgiving Day', date: '2026-11-26', isFullDay: true },
-    { name: 'Christmas Day', date: '2026-12-25', isFullDay: true },
-  ]);
+  // the tenant's real holidays, loaded from the API (no demo data)
+  const [holidays, setHolidays] = useState<HolidayDefinition[]>([]);
 
   // Form states for adding a holiday
   const [newHolidayName, setNewHolidayName] = useState('');
@@ -75,6 +70,12 @@ export default function CalendarsPage() {
   const [newHolidayFullDay, setNewHolidayFullDay] = useState(true);
   const [isSaving, setIsSaving] = useState(false);
   const [saveFeedback, setSaveFeedback] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [holidayError, setHolidayError] = useState<string | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  // Controls stay disabled until the saved policy has loaded (or failed to): otherwise a late response
+  // would overwrite what the user just edited, and Save would store the stale value.
+  const [calendarReady, setCalendarReady] = useState(false);
 
   // SLA Deadline Simulator States
   const [selectedPriority, setSelectedPriority] = useState<string>('P2');
@@ -84,6 +85,45 @@ export default function CalendarsPage() {
     const friday = now.set({ weekday: 5, hour: 16, minute: 0, second: 0, millisecond: 0 });
     return friday.toFormat("yyyy-MM-dd'T'HH:mm");
   });
+
+  // Load the saved policy. Without this the page always showed built-in defaults, so a saved timezone or
+  // schedule was invisible after a reload.
+  useEffect(() => {
+    if (!token) return;
+    let cancelled = false;
+    setHolidays([]);
+    setLoadError(null);
+    setCalendarReady(false);
+    (async () => {
+      try {
+        const [cal, hol] = await Promise.all([
+          apiClient.get(`/tenants/${activeTenant.id}/calendar`),
+          apiClient.get(`/tenants/${activeTenant.id}/holidays`),
+        ]);
+        if (cancelled) return;
+        const c = cal.data?.calendar;
+        if (c?.timezone) setTimezone(c.timezone);
+        if (c?.weeklySchedule) setSchedule(c.weeklySchedule);
+        setHolidays(
+          (hol.data as HolidayDefinition[]).map((h) => ({
+            id: h.id,
+            name: h.name,
+            date: h.date,
+            isFullDay: h.isFullDay,
+            startTime: h.startTime,
+            endTime: h.endTime,
+          })),
+        );
+      } catch (err) {
+        if (!cancelled) setLoadError(apiErrorMessage(err, 'Could not load the saved calendar.'));
+      } finally {
+        if (!cancelled) setCalendarReady(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTenant.id, token]);
 
   // Ticking live clock in the selected timezone
   useEffect(() => {
@@ -151,47 +191,53 @@ export default function CalendarsPage() {
   const handleAddHoliday = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newHolidayName || !newHolidayDate) return;
+    setHolidayError(null);
 
-    const newH: HolidayDefinition = {
-      name: newHolidayName,
-      date: newHolidayDate,
-      isFullDay: newHolidayFullDay,
-    };
-
-    setHolidays((prev) => [...prev, newH].sort((a, b) => a.date.localeCompare(b.date)));
-    setNewHolidayName('');
-    setNewHolidayDate('');
-
-    // Persist to backend if tenant is active
+    // Save first, then show it: the list always reflects what is really stored.
     try {
-      await apiClient.post(`/tenants/${activeTenant.id}/holidays`, {
-        name: newH.name,
-        date: newH.date,
-        isFullDay: newH.isFullDay,
+      const { data } = await apiClient.post<HolidayDefinition>(`/tenants/${activeTenant.id}/holidays`, {
+        name: newHolidayName,
+        date: newHolidayDate,
+        isFullDay: newHolidayFullDay,
       });
-    } catch {
-      // Local state preserved
+      setHolidays((prev) =>
+        [...prev, { id: data.id, name: data.name, date: data.date, isFullDay: data.isFullDay }].sort((a, b) =>
+          a.date.localeCompare(b.date),
+        ),
+      );
+      setNewHolidayName('');
+      setNewHolidayDate('');
+    } catch (err) {
+      setHolidayError(apiErrorMessage(err, 'Could not add the holiday.'));
     }
   };
 
-  const handleRemoveHoliday = (date: string) => {
-    setHolidays((prev) => prev.filter((h) => h.date !== date));
+  const handleRemoveHoliday = async (holiday: HolidayDefinition) => {
+    setHolidayError(null);
+    try {
+      if (holiday.id) await apiClient.delete(`/tenants/${activeTenant.id}/holidays/${holiday.id}`);
+      setHolidays((prev) => prev.filter((h) => (holiday.id ? h.id !== holiday.id : h.date !== holiday.date)));
+    } catch (err) {
+      setHolidayError(apiErrorMessage(err, 'Could not remove the holiday.'));
+    }
   };
 
   const handleSaveCalendar = async () => {
     setIsSaving(true);
     setSaveFeedback(null);
+    setSaveError(null);
     try {
       await apiClient.put(`/tenants/${activeTenant.id}/calendar`, {
         timezone,
         weeklySchedule: schedule,
       });
       setSaveFeedback('Calendar & timezone policy successfully saved to database!');
-    } catch {
-      setSaveFeedback('Calendar configuration saved locally.');
+      setTimeout(() => setSaveFeedback(null), 4000);
+    } catch (err) {
+      // Never report success (or a "saved locally" fallback) when nothing was stored.
+      setSaveError(apiErrorMessage(err, 'The calendar could not be saved.'));
     } finally {
       setIsSaving(false);
-      setTimeout(() => setSaveFeedback(null), 4000);
     }
   };
 
@@ -262,6 +308,7 @@ export default function CalendarsPage() {
               <span>{currentTimeLocal || 'Loading local clock...'}</span>
             </div>
 
+            <fieldset disabled={!calendarReady} className="contents">
             {/* IANA Timezone Select */}
             <select
               value={timezone}
@@ -283,9 +330,22 @@ export default function CalendarsPage() {
               <Save className="w-3.5 h-3.5" />
               {isSaving ? 'Saving...' : 'Save Policy'}
             </Button>
+            </fieldset>
           </div>
         </div>
 
+        {saveError && (
+          <div role="alert" className="mt-3 p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-300 text-xs flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>Not saved: {saveError}</span>
+          </div>
+        )}
+        {loadError && (
+          <div role="alert" className="mt-3 p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/40 text-amber-300 text-xs flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+            <span>Showing defaults: {loadError}</span>
+          </div>
+        )}
         {saveFeedback && (
           <div className="mt-3 p-2.5 rounded-lg bg-emerald-950/40 border border-emerald-500/40 text-emerald-300 text-xs flex items-center gap-2">
             <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
@@ -295,6 +355,7 @@ export default function CalendarsPage() {
       </Card>
 
       {/* Main Grid: Weekly Schedule + Holiday Calendar */}
+      <fieldset disabled={!calendarReady} className="contents">
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Left Column (2 Cols): 7-Day Visual Weekly Matrix */}
         <div className="lg:col-span-2 space-y-6">
@@ -463,11 +524,15 @@ export default function CalendarsPage() {
                 </div>
               </form>
 
+              {holidayError && (
+                <p role="alert" className="text-[11px] text-rose-400 font-mono">{holidayError}</p>
+              )}
+
               {/* Holiday List */}
               <div className="space-y-2 max-h-[340px] overflow-y-auto pr-1">
                 {holidays.map((holiday) => (
                   <div
-                    key={holiday.date}
+                    key={holiday.id ?? holiday.date}
                     className="p-2.5 rounded-lg border border-slate-800/80 bg-slate-950/60 flex items-center justify-between text-xs font-mono"
                   >
                     <div>
@@ -480,7 +545,7 @@ export default function CalendarsPage() {
                       </Badge>
                       <button
                         type="button"
-                        onClick={() => handleRemoveHoliday(holiday.date)}
+                        onClick={() => handleRemoveHoliday(holiday)}
                         className="text-slate-500 hover:text-rose-400 transition p-1"
                         title="Remove holiday"
                       >
@@ -494,6 +559,8 @@ export default function CalendarsPage() {
           </Card>
         </div>
       </div>
+
+      </fieldset>
 
       {/* SLA Deadline Calculator Preview Card */}
       <Card className="border-indigo-500/30 bg-gradient-to-r from-indigo-950/20 via-slate-900/50 to-slate-900/30">

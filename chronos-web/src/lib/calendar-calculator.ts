@@ -10,6 +10,7 @@ export type DayOfWeek = 'monday' | 'tuesday' | 'wednesday' | 'thursday' | 'frida
 export type WeeklySchedule = Record<DayOfWeek, TimeInterval[]>;
 
 export interface HolidayDefinition {
+  id?: string; // present for holidays stored on the server
   name: string;
   date: string; // YYYY-MM-DD in tenant local timezone
   isFullDay: boolean;

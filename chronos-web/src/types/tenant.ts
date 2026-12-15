@@ -32,8 +32,10 @@ export interface TenantContextState {
   token: string;
   /** Set when the API could not issue a token for the last switch; cleared on success. */
   authError: string | null;
+  /** Set when the API refused the last availability change (the toggle is rolled back). */
+  statusError: string | null;
   setTenant: (tenant: Tenant) => Promise<void>;
   setPersona: (persona: Persona) => Promise<void>;
-  setAgentStatus: (status: AgentStatus) => void;
+  setAgentStatus: (status: AgentStatus) => Promise<void>;
   switchTenantAndPersona: (tenant: Tenant, persona?: Persona) => Promise<void>;
 }

@@ -88,3 +88,26 @@ export async function releaseAgent(agentId: string): Promise<void> {
     }
   }
 }
+
+/** Puts an agent back to a known availability (OFFLINE would disable "Claim Next" for later tests). */
+export async function setAgentStatus(agentId: string, status: 'ONLINE' | 'BUSY' | 'OFFLINE'): Promise<void> {
+  const admin = await tokenFor(ACME.id, ACME_ADMIN.id);
+  await api(admin, 'PATCH', `/routing/agents/${agentId}/status`, { status });
+}
+
+export async function deleteAllWebhookEndpoints(): Promise<void> {
+  const admin = await tokenFor(ACME.id, ACME_ADMIN.id);
+  const endpoints = await api<{ id: string }[]>(admin, 'GET', '/webhooks/endpoints');
+  for (const ep of endpoints) await api(admin, 'DELETE', `/webhooks/endpoints/${ep.id}`);
+}
+
+export async function deleteAllHolidays(): Promise<void> {
+  const admin = await tokenFor(ACME.id, ACME_ADMIN.id);
+  const holidays = await api<{ id: string }[]>(admin, 'GET', `/tenants/${ACME.id}/holidays`);
+  for (const h of holidays) await api(admin, 'DELETE', `/tenants/${ACME.id}/holidays/${h.id}`);
+}
+
+export async function setCalendarTimezone(timezone: string): Promise<void> {
+  const admin = await tokenFor(ACME.id, ACME_ADMIN.id);
+  await api(admin, 'PUT', `/tenants/${ACME.id}/calendar`, { timezone });
+}

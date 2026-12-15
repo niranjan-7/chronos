@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTenantStore } from '../../../stores/tenant-store';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '../../../components/ui/card';
 import { Badge } from '../../../components/ui/badge';
@@ -18,8 +19,9 @@ import {
   Code,
   Copy,
   Plus,
+  AlertTriangle,
 } from 'lucide-react';
-import { apiClient } from '../../../lib/api-client';
+import { apiClient, apiErrorMessage } from '../../../lib/api-client';
 
 export interface WebhookEndpointUi {
   id: string;
@@ -52,231 +54,201 @@ export interface WebhookDeliveryLogUi {
   createdAt: string;
 }
 
+/** The events a tenant can subscribe an endpoint to. */
+const SUBSCRIBABLE_EVENTS = ['sla.warning', 'sla.breach', 'ticket.escalated'] as const;
+
+const NO_ENDPOINTS: WebhookEndpointUi[] = [];
+const NO_DELIVERIES: WebhookDeliveryLogUi[] = [];
+
+interface RawEndpoint {
+  id: string;
+  url: string;
+  subscribedEvents: string[];
+  isActive: boolean;
+  circuitState: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+  // live state from Redis (what the dispatcher actually uses)
+  liveCircuit?: {
+    state: 'CLOSED' | 'OPEN' | 'HALF_OPEN';
+    consecutiveFailures: number;
+    openUntil: number | null;
+  } | null;
+}
+
+interface RawDelivery {
+  id: string;
+  endpointId: string;
+  event: string;
+  payload: Record<string, unknown>;
+  attemptNumber: number;
+  statusCode: number | null;
+  responseLatencyMs: number | null;
+  responseBody: string | null;
+  status: 'SUCCESS' | 'PENDING_RETRY' | 'DEAD_LETTER';
+  errorMessage: string | null;
+  createdAt: string;
+  endpoint?: { url: string } | null;
+}
+
+const MAX_ATTEMPTS = 5;
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url;
+  }
+}
+
+function toEndpointUi(ep: RawEndpoint): WebhookEndpointUi {
+  const state = ep.liveCircuit?.state ?? ep.circuitState;
+  const openUntil = ep.liveCircuit?.openUntil ?? null;
+  const remaining = openUntil ? Math.max(0, Math.ceil((openUntil - Date.now()) / 1000)) : 0;
+  return {
+    id: ep.id,
+    url: ep.url,
+    name: hostOf(ep.url), // endpoints have no display name; the host identifies them
+    subscribedEvents: ep.subscribedEvents,
+    isActive: ep.isActive,
+    circuitState: state,
+    consecutiveFailures: ep.liveCircuit?.consecutiveFailures ?? 0,
+    cooldownRemainingSec: state === 'OPEN' ? remaining : undefined,
+  };
+}
+
+function toDeliveryUi(d: RawDelivery): WebhookDeliveryLogUi {
+  return {
+    id: d.id,
+    endpointId: d.endpointId,
+    url: d.endpoint?.url ?? '',
+    event: d.event,
+    httpStatus: d.statusCode ?? 0,
+    latencyMs: d.responseLatencyMs ?? 0,
+    attempt: d.attemptNumber,
+    maxAttempts: MAX_ATTEMPTS,
+    status: d.status === 'SUCCESS' ? 'DELIVERED' : d.status,
+    deliveryId: d.id,
+    signature: '', // computed per attempt and never stored
+    payload: d.payload,
+    responseBody: d.responseBody ?? undefined,
+    errorMessage: d.errorMessage ?? undefined,
+    createdAt: d.createdAt,
+  };
+}
+
 export default function WebhooksPage() {
-  const { activeTenant } = useTenantStore();
+  const { activeTenant, token } = useTenantStore();
+  const queryClient = useQueryClient();
 
-  const [endpoints, setEndpoints] = useState<WebhookEndpointUi[]>([
-    {
-      id: 'ep-slack-ops',
-      name: 'Slack Operations War-Room',
-      url: 'https://hooks.slack.com/services/T00/B00/operations-war-room',
-      subscribedEvents: ['sla.warning', 'sla.breach', 'ticket.escalated'],
-      isActive: true,
-      circuitState: 'CLOSED',
-      consecutiveFailures: 0,
-      lastSuccessAt: new Date(Date.now() - 15000).toISOString(),
+  // Real endpoints (with the live Redis circuit state) and real delivery attempts from the API.
+  const endpointsQuery = useQuery<WebhookEndpointUi[]>({
+    queryKey: ['webhookEndpoints', activeTenant.id],
+    queryFn: async () => {
+      const { data } = await apiClient.get<RawEndpoint[]>('/webhooks/endpoints');
+      return data.map(toEndpointUi);
     },
-    {
-      id: 'ep-pagerduty-p1',
-      name: 'PagerDuty P1 Escalation Bridge',
-      url: 'https://events.pagerduty.com/v2/enqueue',
-      subscribedEvents: ['sla.breach', 'ticket.escalated'],
-      isActive: true,
-      circuitState: 'CLOSED',
-      consecutiveFailures: 0,
-      lastSuccessAt: new Date(Date.now() - 120000).toISOString(),
+    enabled: !!token,
+    refetchInterval: 5000,
+    retry: false,
+  });
+  const deliveriesQuery = useQuery<WebhookDeliveryLogUi[]>({
+    queryKey: ['webhookDeliveries', activeTenant.id],
+    queryFn: async () => {
+      const { data } = await apiClient.get<RawDelivery[]>('/webhooks/deliveries?limit=50');
+      return data.map(toDeliveryUi);
     },
-    {
-      id: 'ep-crm-unreachable',
-      name: 'Internal Legacy CRM Webhook',
-      url: 'https://crm-unreachable-internal.acme.corp/webhook',
-      subscribedEvents: ['sla.warning', 'sla.breach'],
-      isActive: true,
-      circuitState: 'OPEN',
-      consecutiveFailures: 10,
-      lastFailureReason: '10 consecutive HTTP 503 Service Unavailable timeouts',
-      cooldownRemainingSec: 42,
-    },
-  ]);
+    enabled: !!token,
+    refetchInterval: 5000,
+    retry: false,
+  });
+  const endpoints = endpointsQuery.data ?? NO_ENDPOINTS;
+  const deliveryLogs = deliveriesQuery.data ?? NO_DELIVERIES;
 
-  const [deliveryLogs, setDeliveryLogs] = useState<WebhookDeliveryLogUi[]>([
-    {
-      id: 'del-log-001',
-      endpointId: 'ep-slack-ops',
-      url: 'https://hooks.slack.com/services/T00/B00/operations-war-room',
-      event: 'sla.breach',
-      httpStatus: 200,
-      latencyMs: 18,
-      attempt: 1,
-      maxAttempts: 5,
-      status: 'DELIVERED',
-      deliveryId: '4b22bf53-2736-417e-989e-6303f5d75712',
-      signature: 't=1761502450,v1=9f83acde7826354b01e4857493a384758b29104a5829102948cda92819283741',
-      payload: {
-        eventId: 'evt-9901',
-        eventType: 'sla.breach',
-        timestamp: '2026-10-27T04:00:00.000Z',
-        tenantId: activeTenant.id,
-        data: {
-          ticketId: 'tck-1001',
-          ticketNumber: 'TCK-001001',
-          priority: 'URGENT',
-          status: 'BREACHED',
-          breachedAt: '2026-10-27T04:00:00.000Z',
-          escalationTarget: 'VP_ENGINEERING',
-        },
-      },
-      responseBody: '{"ok": true, "message_id": "slack_msg_99214"}',
-      createdAt: new Date(Date.now() - 45000).toISOString(),
-    },
-    {
-      id: 'del-log-002',
-      endpointId: 'ep-pagerduty-p1',
-      url: 'https://events.pagerduty.com/v2/enqueue',
-      event: 'sla.warning',
-      httpStatus: 200,
-      latencyMs: 34,
-      attempt: 1,
-      maxAttempts: 5,
-      status: 'DELIVERED',
-      deliveryId: '7d51ac02-a04c-4f29-b14b-157c2284cde9',
-      signature: 't=1761502420,v1=a029384756b1029384756c2039485761a29384756b1029384756c2039485761a',
-      payload: {
-        eventId: 'evt-9899',
-        eventType: 'sla.warning',
-        timestamp: '2026-10-27T03:59:30.000Z',
-        tenantId: activeTenant.id,
-        data: {
-          ticketId: 'tck-1002',
-          ticketNumber: 'TCK-001002',
-          priority: 'HIGH',
-          status: 'IN_PROGRESS',
-          warningAt: '2026-10-27T03:59:30.000Z',
-          remainingSlaMs: 2880000,
-        },
-      },
-      responseBody: '{"status": "success", "dedup_key": "chronos-tck-1002"}',
-      createdAt: new Date(Date.now() - 75000).toISOString(),
-    },
-    {
-      id: 'del-log-003',
-      endpointId: 'ep-crm-unreachable',
-      url: 'https://crm-unreachable-internal.acme.corp/webhook',
-      event: 'sla.breach',
-      httpStatus: 503,
-      latencyMs: 5002,
-      attempt: 5,
-      maxAttempts: 5,
-      status: 'DEAD_LETTER',
-      deliveryId: '3c15f1ff-bf68-40b5-b6b1-1be1f9dd0f6f',
-      signature: 't=1761502100,v1=b847291048572910485729104857291048572910485729104857291048572910',
-      payload: {
-        eventId: 'evt-9820',
-        eventType: 'sla.breach',
-        timestamp: '2026-10-27T03:54:10.000Z',
-        tenantId: activeTenant.id,
-        data: {
-          ticketId: 'tck-0994',
-          ticketNumber: 'TCK-000994',
-          priority: 'URGENT',
-          status: 'BREACHED',
-        },
-      },
-      errorMessage: 'AbortError: Operation timed out after 5000ms (Max Retries Reached)',
-      responseBody: '503 Service Unavailable: Gateway connection timeout',
-      createdAt: new Date(Date.now() - 360000).toISOString(),
-    },
-    {
-      id: 'del-log-004',
-      endpointId: 'ep-crm-unreachable',
-      url: 'https://crm-unreachable-internal.acme.corp/webhook',
-      event: 'ticket.escalated',
-      httpStatus: 500,
-      latencyMs: 142,
-      attempt: 5,
-      maxAttempts: 5,
-      status: 'DEAD_LETTER',
-      deliveryId: 'd2c9f2a3-39f1-4e20-881f-f0d81f44cbe4',
-      signature: 't=1761501900,v1=c938475620193847562019384756201938475620193847562019384756201938',
-      payload: {
-        eventId: 'evt-9810',
-        eventType: 'ticket.escalated',
-        timestamp: '2026-10-27T03:51:00.000Z',
-        tenantId: activeTenant.id,
-        data: {
-          ticketId: 'tck-0988',
-          ticketNumber: 'TCK-000988',
-          reason: 'Breach limit exceeded by 15 minutes',
-        },
-      },
-      errorMessage: 'Internal Server Error: Database pool exhausted',
-      responseBody: '{"error": "Internal Server Error", "code": 500}',
-      createdAt: new Date(Date.now() - 540000).toISOString(),
-    },
-  ]);
+  const refreshAll = () => {
+    void queryClient.invalidateQueries({ queryKey: ['webhookEndpoints', activeTenant.id] });
+    void queryClient.invalidateQueries({ queryKey: ['webhookDeliveries', activeTenant.id] });
+  };
+
+  // Register-webhook dialog
+  const [showRegister, setShowRegister] = useState(false);
+  const [registerUrl, setRegisterUrl] = useState('');
+  const [registerEvents, setRegisterEvents] = useState<string[]>([...SUBSCRIBABLE_EVENTS]);
+  const [registerError, setRegisterError] = useState<string | null>(null);
+  const [isRegistering, setIsRegistering] = useState(false);
+  // The signing secret is shown once, right after creation; the API never returns it again.
+  const [createdSecret, setCreatedSecret] = useState<{ url: string; secret: string } | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Inspection drawer state
   const [inspectedLog, setInspectedLog] = useState<WebhookDeliveryLogUi | null>(null);
   const [replayingIds, setReplayingIds] = useState<Record<string, boolean>>({});
   const [copiedHeader, setCopiedHeader] = useState(false);
 
+  const closeRegister = () => {
+    setShowRegister(false);
+    setRegisterUrl('');
+    setRegisterEvents([...SUBSCRIBABLE_EVENTS]);
+    setRegisterError(null);
+  };
+
+  const handleRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setRegisterError(null);
+    setIsRegistering(true);
+    try {
+      const { data } = await apiClient.post<{ url: string; signingSecret: string }>('/webhooks/endpoints', {
+        url: registerUrl.trim(),
+        subscribedEvents: registerEvents,
+      });
+      setCreatedSecret({ url: data.url, secret: data.signingSecret });
+      closeRegister();
+      refreshAll();
+    } catch (err) {
+      // e.g. "Webhook URL points at a private, loopback, link-local or reserved address." (SSRF guard)
+      setRegisterError(apiErrorMessage(err, 'Could not register the webhook.'));
+    } finally {
+      setIsRegistering(false);
+    }
+  };
+
+  const toggleRegisterEvent = (evt: string) =>
+    setRegisterEvents((prev) => (prev.includes(evt) ? prev.filter((x) => x !== evt) : [...prev, evt]));
+
   // Reset circuit breaker action
   const handleResetCircuit = async (endpointId: string) => {
+    setActionError(null);
     try {
       await apiClient.post(`/webhooks/endpoints/${endpointId}/circuit/reset`);
-    } catch {
-      // Local fallback
+      refreshAll();
+    } catch (err) {
+      setActionError(apiErrorMessage(err, 'Could not reset the circuit breaker.'));
     }
-    setEndpoints((prev) =>
-      prev.map((ep) =>
-        ep.id === endpointId
-          ? { ...ep, circuitState: 'CLOSED', consecutiveFailures: 0, cooldownRemainingSec: 0 }
-          : ep,
-      ),
-    );
   };
 
   // Chaos Test: Trip Circuit
   const handleTripCircuit = async (endpointId: string) => {
+    setActionError(null);
     try {
       await apiClient.post(`/webhooks/endpoints/${endpointId}/circuit/trip`, {
         reason: 'Manual Chaos Simulation Trip',
       });
-    } catch {
-      // Local fallback
+      refreshAll();
+    } catch (err) {
+      setActionError(apiErrorMessage(err, 'Could not trip the circuit breaker (chaos endpoints may be disabled).'));
     }
-    setEndpoints((prev) =>
-      prev.map((ep) =>
-        ep.id === endpointId
-          ? {
-              ...ep,
-              circuitState: 'OPEN',
-              consecutiveFailures: 10,
-              cooldownRemainingSec: 60,
-              lastFailureReason: 'Manually tripped for chaos resilience validation',
-            }
-          : ep,
-      ),
-    );
   };
 
-  // Replay DLQ Delivery
+  // Replay DLQ Delivery: re-queues the real delivery; its status updates when the worker finishes
   const handleReplayDelivery = async (delivery: WebhookDeliveryLogUi) => {
+    setActionError(null);
     setReplayingIds((prev) => ({ ...prev, [delivery.id]: true }));
     try {
       await apiClient.post(`/webhooks/dlq/${delivery.deliveryId}/replay`);
-    } catch {
-      // Local fallback
-    }
-
-    setTimeout(() => {
+      refreshAll();
+    } catch (err) {
+      setActionError(apiErrorMessage(err, 'Could not replay the delivery.'));
+    } finally {
       setReplayingIds((prev) => ({ ...prev, [delivery.id]: false }));
-      setDeliveryLogs((prev) =>
-        prev.map((log) =>
-          log.id === delivery.id
-            ? {
-                ...log,
-                status: 'DELIVERED',
-                httpStatus: 200,
-                latencyMs: 22,
-                attempt: 1,
-                errorMessage: undefined,
-                responseBody: '{"ok": true, "replayed": true}',
-              }
-            : log,
-        ),
-      );
-    }, 1200);
+    }
   };
 
   const copyToClipboard = (text: string) => {
@@ -316,7 +288,7 @@ export default function WebhooksPage() {
           <div className="flex items-center gap-2">
             <Button
               className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs px-3 py-2 flex items-center gap-1.5"
-              onClick={() => {}}
+              onClick={() => setShowRegister(true)}
             >
               <Plus className="w-3.5 h-3.5" />
               Register Webhook
@@ -325,6 +297,38 @@ export default function WebhooksPage() {
         </div>
       </Card>
 
+      {createdSecret && (
+        <div role="status" className="p-3 rounded-lg bg-emerald-950/40 border border-emerald-500/40 text-emerald-200 text-xs font-mono space-y-2">
+          <p className="font-semibold">Webhook registered for {createdSecret.url}</p>
+          <p>
+            Signing secret (shown once; store it now, you will not be able to see it again):
+          </p>
+          <code className="block p-2 rounded bg-slate-950 border border-slate-800 break-all text-emerald-300">
+            {createdSecret.secret}
+          </code>
+          <Button variant="outline" onClick={() => setCreatedSecret(null)} className="text-xs px-3 py-1">
+            I have saved it
+          </Button>
+        </div>
+      )}
+
+      {actionError && (
+        <div role="alert" className="p-2.5 rounded-lg bg-rose-950/40 border border-rose-500/40 text-rose-300 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+          <span>{actionError}</span>
+        </div>
+      )}
+
+      {endpointsQuery.isError && (
+        <div role="alert" className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/40 text-amber-300 text-xs flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+          <span>
+            Webhooks could not be loaded: {apiErrorMessage(endpointsQuery.error, 'request failed')}. Managing webhooks
+            requires a tenant administrator.
+          </span>
+        </div>
+      )}
+
       {/* Circuit Breaker Status Grid */}
       <div>
         <h2 className="text-sm font-semibold text-slate-200 mb-3 flex items-center gap-2">
@@ -332,6 +336,11 @@ export default function WebhooksPage() {
           Redis-Backed Circuit Breaker Monitor
         </h2>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          {endpoints.length === 0 && !endpointsQuery.isError && (
+            <p className="md:col-span-3 text-xs text-slate-500 font-mono py-6 text-center">
+              {endpointsQuery.isLoading ? 'Loading endpoints...' : 'No webhook endpoints registered yet. Use "Register Webhook" to add one.'}
+            </p>
+          )}
           {endpoints.map((ep) => {
             const isOpen = ep.circuitState === 'OPEN';
             const isHalfOpen = ep.circuitState === 'HALF_OPEN';
@@ -475,6 +484,13 @@ export default function WebhooksPage() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
+                {deliveryLogs.length === 0 && (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
+                      {deliveriesQuery.isLoading ? 'Loading deliveries...' : 'No delivery attempts yet.'}
+                    </td>
+                  </tr>
+                )}
                 {deliveryLogs.map((log) => {
                   const isSuccess = log.httpStatus >= 200 && log.httpStatus < 300;
                   const isDlq = log.status === 'DEAD_LETTER';
@@ -560,6 +576,78 @@ export default function WebhooksPage() {
         </CardContent>
       </Card>
 
+      {showRegister && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm">
+          <form
+            onSubmit={handleRegister}
+            role="dialog"
+            aria-label="Register webhook"
+            className="bg-slate-900 border border-slate-800 rounded-xl max-w-lg w-full shadow-2xl font-mono"
+          >
+            <div className="px-5 py-4 border-b border-slate-800 flex items-center justify-between bg-slate-950/70">
+              <h3 className="text-sm font-bold text-slate-100">Register Webhook Endpoint</h3>
+              <button type="button" onClick={closeRegister} aria-label="Close" className="text-slate-400 hover:text-slate-100 p-1">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4 text-xs">
+              <div className="space-y-1">
+                <label htmlFor="webhook-url" className="text-[11px] font-bold text-slate-400 uppercase">
+                  Endpoint URL
+                </label>
+                <input
+                  id="webhook-url"
+                  type="url"
+                  required
+                  value={registerUrl}
+                  onChange={(e) => setRegisterUrl(e.target.value)}
+                  placeholder="https://hooks.example.com/chronos"
+                  className="w-full px-2.5 py-2 rounded border border-slate-700 bg-slate-950 text-xs text-slate-100 placeholder:text-slate-600 focus:outline-none focus:border-indigo-500"
+                />
+                <p className="text-[10px] text-slate-500">
+                  Must be a public HTTPS address. Private, loopback and cloud-metadata addresses are rejected.
+                </p>
+              </div>
+
+              <fieldset className="space-y-1.5">
+                <legend className="text-[11px] font-bold text-slate-400 uppercase mb-1">Events</legend>
+                {SUBSCRIBABLE_EVENTS.map((evt) => (
+                  <label key={evt} className="flex items-center gap-2 text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={registerEvents.includes(evt)}
+                      onChange={() => toggleRegisterEvent(evt)}
+                      className="rounded border-slate-700 bg-slate-900"
+                    />
+                    {evt}
+                  </label>
+                ))}
+              </fieldset>
+
+              {registerError && (
+                <p role="alert" className="p-2 rounded bg-rose-950/40 border border-rose-500/40 text-rose-300">
+                  {registerError}
+                </p>
+              )}
+            </div>
+
+            <div className="px-5 py-3 border-t border-slate-800 bg-slate-950/70 flex items-center justify-end gap-2">
+              <Button type="button" variant="outline" onClick={closeRegister} className="text-xs px-3 py-1.5">
+                Cancel
+              </Button>
+              <Button
+                type="submit"
+                disabled={isRegistering || registerEvents.length === 0}
+                className="bg-indigo-600 hover:bg-indigo-500 text-white text-xs px-3 py-1.5"
+              >
+                {isRegistering ? 'Registering...' : 'Register'}
+              </Button>
+            </div>
+          </form>
+        </div>
+      )}
+
       {/* Expandable Inspection Drawer / Modal */}
       {inspectedLog && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
@@ -617,13 +705,13 @@ export default function WebhooksPage() {
                     type="button"
                     onClick={() =>
                       copyToClipboard(
-                        `X-Chronos-Delivery-Id: ${inspectedLog.deliveryId}\nX-Chronos-Signature: ${inspectedLog.signature}`,
+                        `X-Chronos-Delivery-Id: ${inspectedLog.deliveryId}`,
                       )
                     }
                     className="text-[11px] text-indigo-400 hover:text-indigo-300 flex items-center gap-1"
                   >
                     <Copy className="w-3 h-3" />
-                    {copiedHeader ? 'Copied!' : 'Copy Headers'}
+                    {copiedHeader ? 'Copied!' : 'Copy Delivery Id'}
                   </button>
                 </div>
                 <div className="p-3 rounded-lg bg-slate-950 border border-slate-800 text-[11px] space-y-1.5 overflow-x-auto text-slate-300">
@@ -631,9 +719,9 @@ export default function WebhooksPage() {
                     <span className="text-indigo-400 font-semibold">X-Chronos-Delivery-Id:</span>{' '}
                     {inspectedLog.deliveryId}
                   </p>
-                  <p className="break-all">
-                    <span className="text-indigo-400 font-semibold">X-Chronos-Signature:</span>{' '}
-                    {inspectedLog.signature}
+                  <p className="break-all text-slate-400">
+                    <span className="text-indigo-400 font-semibold">X-Chronos-Signature:</span> t=&lt;unix&gt;,v1=&lt;HMAC-SHA256
+                    of &quot;timestamp.body&quot; with your endpoint secret&gt; (computed fresh for every attempt, not stored)
                   </p>
                   <p>
                     <span className="text-indigo-400 font-semibold">Content-Type:</span> application/json

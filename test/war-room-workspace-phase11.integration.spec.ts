@@ -1,5 +1,6 @@
 import { DEFAULT_TENANTS } from '../chronos-web/src/lib/tokens';
 import { useTenantStore } from '../chronos-web/src/stores/tenant-store';
+import { apiClient } from '../chronos-web/src/lib/api-client';
 import { Ticket, TicketStatus, TicketPriority, TicketAuditLog } from '../chronos-web/src/types/telemetry';
 import { TicketStateMachine } from '../src/modules/tickets/state-machine/ticket-state-machine';
 import { TicketStatus as PrismaTicketStatus } from '@prisma/client';
@@ -8,6 +9,8 @@ describe('Phase 11: War-Room Telemetry Matrix & Workspace Agent Lifecycle (Integ
   const stateMachine = new TicketStateMachine();
 
   beforeAll(() => {
+    // signing in also reads the user's availability from /users/me
+    apiClient.defaults.adapter = async (config) => ({ data: { status: 'ONLINE' }, status: 200, statusText: 'OK', headers: {}, config });
     // The store requests tokens from the API; no server runs in this suite, so answer locally.
     (global as any).fetch = jest.fn(async (_url: string, init: { body: string }) => {
       const { tenantId, userId } = JSON.parse(init.body);
