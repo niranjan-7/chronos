@@ -58,7 +58,9 @@ export default defineConfig({
       ? []
       : [
           {
-            command: `redis-server --port ${REDIS_PORT} --requirepass ${REDIS_PASSWORD} --save ""`,
+            // --dbfilename points at a file that never exists: by default redis-server loads a dump.rdb from the working
+            // directory, which silently seeded the test Redis with stale keys from a developer's own session
+            command: `redis-server --port ${REDIS_PORT} --requirepass ${REDIS_PASSWORD} --save "" --dbfilename e2e-never-loaded.rdb`,
             port: Number(REDIS_PORT),
             reuseExistingServer: false,
             timeout: 30_000,

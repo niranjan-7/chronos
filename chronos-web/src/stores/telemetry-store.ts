@@ -15,6 +15,8 @@ export interface TelemetryState {
   addAlert: (alert: SlaWarRoomAlert) => void;
   addAssignment: (assignment: TicketAssignmentEvent) => void;
   clearUnreadAlerts: () => void;
+  /** Forget alerts/assignments (they belong to one tenant). */
+  resetFeed: () => void;
 }
 
 export const useTelemetryStore = create<TelemetryState>((set) => ({
@@ -43,4 +45,6 @@ export const useTelemetryStore = create<TelemetryState>((set) => ({
     })),
 
   clearUnreadAlerts: () => set({ unreadAlertCount: 0 }),
+
+  resetFeed: () => set({ recentAlerts: [], recentAssignments: [], unreadAlertCount: 0 }),
 }));

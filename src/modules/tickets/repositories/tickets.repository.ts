@@ -453,21 +453,48 @@ export class TicketsRepository extends TenantAwareRepository<
     });
   }
 
+  private async allocateTicketNumber(tx: Prisma.TransactionClient, tenantId: string): Promise<string> {
+    const rows = await tx.$queryRaw<{ n: number }[]>`
+      UPDATE tenants
+      SET ticket_counter = (
+            CASE WHEN ticket_counter = 0
+                 THEN COALESCE(
+                        (SELECT MAX(CASE WHEN ticket_number ~ '^TCK-[0-9]{1,9}$' THEN substr(ticket_number, 5)::int END)
+                           FROM tickets WHERE tenant_id = ${tenantId}::uuid),
+                        0)
+                 ELSE ticket_counter
+            END
+          ) + 1
+      WHERE id = ${tenantId}::uuid
+      RETURNING ticket_counter AS n`;
+    if (rows.length === 0) throw new NotFoundException('Tenant not found.');
+    return `TCK-${String(rows[0].n).padStart(6, '0')}`;
+  }
+
   /**
    * Atomically creates a Ticket, initial TicketAuditLog, and PENDING OutboxEvent
    * within a single PostgreSQL database transaction.
    */
   async createTicketWithOutbox(params: {
-    data: Omit<Prisma.TicketUncheckedCreateInput, 'tenantId'>;
+    data: Omit<Prisma.TicketUncheckedCreateInput, 'tenantId' | 'ticketNumber'> & { ticketNumber?: string };
     actorId?: string | null;
   }): Promise<Ticket> {
     const tenantId = this.getTenantId();
 
     return this.prisma.$transaction(async (tx) => {
+      // 0. Allocate the next ticket number. The UPDATE takes a row lock on the tenant, so concurrent creations
+      // queue up and each gets a distinct number (counting rows and adding one let two requests pick the same
+      // number and one of them failed on the unique constraint). A tenant that predates the counter starts
+      // from its highest existing TCK- number. Rolled back together with the insert, so there are no gaps.
+      const ticketNumber =
+        params.data.ticketNumber ??
+        (await this.allocateTicketNumber(tx, tenantId));
+
       // 1. Create Ticket
       const ticket = await tx.ticket.create({
         data: {
           ...params.data,
+          ticketNumber,
           tenantId,
         },
         include: {
@@ -522,6 +549,10 @@ export class TicketsRepository extends TenantAwareRepository<
     status?: TicketStatus;
     priority?: TicketPriority;
     assignedAgentId?: string;
+    /** only tickets that are still being worked (OPEN, ASSIGNED, IN_PROGRESS, ON_HOLD) */
+    active?: boolean;
+    /** only tickets nobody owns */
+    unassigned?: boolean;
     skip?: number;
     take?: number;
   }): Promise<{ items: Ticket[]; total: number }> {
@@ -530,8 +561,16 @@ export class TicketsRepository extends TenantAwareRepository<
     const where: Prisma.TicketWhereInput = {
       tenantId,
       ...(params.status ? { status: params.status } : {}),
+      ...(params.active
+        ? {
+            status: params.status
+              ? params.status
+              : { in: [TicketStatus.OPEN, TicketStatus.ASSIGNED, TicketStatus.IN_PROGRESS, TicketStatus.ON_HOLD] },
+          }
+        : {}),
       ...(params.priority ? { priority: params.priority } : {}),
       ...(params.assignedAgentId ? { assignedAgentId: params.assignedAgentId } : {}),
+      ...(params.unassigned ? { assignedAgentId: null } : {}),
     };
 
     const [items, total] = await Promise.all([

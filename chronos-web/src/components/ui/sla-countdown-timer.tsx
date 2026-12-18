@@ -11,21 +11,18 @@ interface SlaCountdownTimerProps {
   priority: TicketPriority;
   status: TicketStatus;
   createdAt: string;
+  /** The server's SLA deadline. Never guessed on the client: without it the timer says "SLA pending". */
   targetBreachAt?: string | null;
+  /** Time left, frozen by the server while the ticket is ON_HOLD. */
   remainingSlaMs?: number | null;
   isBreached?: boolean;
+  /** The server sets this when 80% of the business-time SLA has elapsed. */
+  isWarningSent?: boolean;
   onBreachTriggered?: (ticketId: string, ticketNumber: string, priority: TicketPriority) => void;
   className?: string;
 }
 
-type SlaPhase = 'HEALTHY' | 'WARNING' | 'BREACHED' | 'FROZEN' | 'COMPLETED';
-
-const PRIORITY_DEFAULT_DURATIONS: Record<TicketPriority, number> = {
-  URGENT: 60 * 60 * 1000, // 1 hour
-  HIGH: 4 * 60 * 60 * 1000, // 4 hours
-  MEDIUM: 12 * 60 * 60 * 1000, // 12 hours
-  LOW: 24 * 60 * 60 * 1000, // 24 hours
-};
+type SlaPhase = 'HEALTHY' | 'WARNING' | 'BREACHED' | 'FROZEN' | 'COMPLETED' | 'PENDING';
 
 export function SlaCountdownTimer({
   ticketId,
@@ -36,26 +33,28 @@ export function SlaCountdownTimer({
   targetBreachAt,
   remainingSlaMs,
   isBreached = false,
+  isWarningSent = false,
   onBreachTriggered,
   className,
 }: SlaCountdownTimerProps) {
+  // The deadline comes from the server (tenant SLA policy + business calendar). It used to be invented from the
+  // ticket's priority (URGENT = created + 1h, ...), which ignored both and showed false overdue tickets.
+  const breachTime = targetBreachAt ? new Date(targetBreachAt).getTime() : null;
+
   const [phase, setPhase] = useState<SlaPhase>(() => {
     if (status === 'RESOLVED' || status === 'CLOSED') return 'COMPLETED';
     if (status === 'ON_HOLD') return 'FROZEN';
     if (isBreached) return 'BREACHED';
-    return 'HEALTHY';
+    if (breachTime === null) return 'PENDING';
+    return isWarningSent ? 'WARNING' : 'HEALTHY';
   });
 
   const timeDisplayRef = useRef<HTMLSpanElement>(null);
   const progressBarRef = useRef<HTMLDivElement>(null);
   const hasTriggeredBreachRef = useRef<boolean>(isBreached);
 
-  // Compute base duration for calculation
   const createdTime = new Date(createdAt).getTime();
-  const breachTime = targetBreachAt
-    ? new Date(targetBreachAt).getTime()
-    : createdTime + (PRIORITY_DEFAULT_DURATIONS[priority] || 3600000);
-  const totalDurationMs = Math.max(1000, breachTime - createdTime);
+  const totalDurationMs = breachTime === null ? 1 : Math.max(1000, breachTime - createdTime);
 
   function formatCountdown(ms: number): string {
     if (ms <= 0) return '00h 00m 00s';
@@ -69,7 +68,7 @@ export function SlaCountdownTimer({
   }
 
   useEffect(() => {
-    // If ticket is completed (RESOLVED or CLOSED)
+    // Completed tickets
     if (status === 'RESOLVED' || status === 'CLOSED') {
       setPhase('COMPLETED');
       if (timeDisplayRef.current) timeDisplayRef.current.textContent = 'RESOLVED';
@@ -77,18 +76,27 @@ export function SlaCountdownTimer({
       return;
     }
 
-    // If ticket is ON_HOLD: SLA is paused, freeze countdown in place
+    // ON_HOLD: the server froze the remaining time; show exactly that
     if (status === 'ON_HOLD') {
       setPhase('FROZEN');
-      const frozenMs = remainingSlaMs ?? Math.max(0, breachTime - Date.now());
       if (timeDisplayRef.current) {
-        timeDisplayRef.current.textContent = `${formatCountdown(frozenMs)} (LOCKED)`;
+        timeDisplayRef.current.textContent =
+          remainingSlaMs !== null && remainingSlaMs !== undefined
+            ? `${formatCountdown(remainingSlaMs)} (LOCKED)`
+            : 'SLA frozen';
       }
-      if (progressBarRef.current) {
-        const elapsed = totalDurationMs - frozenMs;
-        const pct = Math.min(100, Math.max(0, (elapsed / totalDurationMs) * 100));
+      if (progressBarRef.current && remainingSlaMs !== null && remainingSlaMs !== undefined && breachTime !== null) {
+        const pct = Math.min(100, Math.max(0, ((totalDurationMs - remainingSlaMs) / totalDurationMs) * 100));
         progressBarRef.current.style.width = `${pct.toFixed(1)}%`;
       }
+      return;
+    }
+
+    // No deadline known yet (the server calculates it just after creation): say so, do not invent one
+    if (breachTime === null) {
+      setPhase(isBreached ? 'BREACHED' : 'PENDING');
+      if (timeDisplayRef.current) timeDisplayRef.current.textContent = 'SLA pending';
+      if (progressBarRef.current) progressBarRef.current.style.width = '0%';
       return;
     }
 
@@ -105,32 +113,24 @@ export function SlaCountdownTimer({
         const elapsed = totalDurationMs - remaining;
         const elapsedPercent = Math.min(100, Math.max(0, (elapsed / totalDurationMs) * 100));
 
-        // 1. Update text display
         if (timeDisplayRef.current) {
-          if (remaining <= 0) {
-            const overtimeMs = Math.abs(remaining);
-            timeDisplayRef.current.textContent = `-${formatCountdown(overtimeMs)} OVERDUE`;
-          } else {
-            timeDisplayRef.current.textContent = formatCountdown(remaining);
-          }
+          timeDisplayRef.current.textContent =
+            remaining <= 0 ? `-${formatCountdown(Math.abs(remaining))} OVERDUE` : formatCountdown(remaining);
         }
-
-        // 2. Update progress bar width
         if (progressBarRef.current) {
           progressBarRef.current.style.width = `${elapsedPercent.toFixed(1)}%`;
         }
 
-        // 3. Update Visual Phase transitions
         if (remaining <= 0 || isBreached) {
           setPhase((prev) => (prev !== 'BREACHED' ? 'BREACHED' : prev));
           if (!hasTriggeredBreachRef.current) {
             hasTriggeredBreachRef.current = true;
             onBreachTriggered?.(ticketId, ticketNumber, priority);
           }
-        } else if (elapsedPercent >= 80) {
-          setPhase((prev) => (prev !== 'WARNING' ? 'WARNING' : prev));
         } else {
-          setPhase((prev) => (prev !== 'HEALTHY' ? 'HEALTHY' : prev));
+          // the 80% warning is decided by the server in business time, not guessed from wall-clock progress
+          const next: SlaPhase = isWarningSent ? 'WARNING' : 'HEALTHY';
+          setPhase((prev) => (prev !== next ? next : prev));
         }
       }
 
@@ -145,6 +145,7 @@ export function SlaCountdownTimer({
   }, [
     status,
     isBreached,
+    isWarningSent,
     breachTime,
     totalDurationMs,
     remainingSlaMs,
@@ -196,6 +197,16 @@ export function SlaCountdownTimer({
       ),
       border: 'border-cyan-500/30',
     },
+    PENDING: {
+      bar: 'bg-slate-700',
+      badge: (
+        <Badge variant="neutral" className="text-[10px] py-0 px-1.5">
+          <Clock className="w-3 h-3 mr-1" />
+          SLA PENDING
+        </Badge>
+      ),
+      border: 'border-slate-800',
+    },
     COMPLETED: {
       bar: 'bg-slate-700',
       badge: (
@@ -226,7 +237,7 @@ export function SlaCountdownTimer({
               : 'text-slate-200'
           }`}
         >
-          {formatCountdown(Math.max(0, breachTime - Date.now()))}
+          {breachTime === null ? 'SLA pending' : formatCountdown(Math.max(0, breachTime - Date.now()))}
         </span>
         {currentStyle.badge}
       </div>

@@ -8,7 +8,8 @@ export function ConnectionPill() {
   const { connectionStatus, latencyMs } = useTelemetryStore();
 
   if (connectionStatus === 'LIVE') {
-    const displayLatency = latencyMs > 0 && latencyMs < 24 ? '<24ms' : `${latencyMs}ms`;
+    // the measured round trip, or an ellipsis until the first ping has been answered
+    const displayLatency = latencyMs > 0 ? `${latencyMs}ms` : '...';
     return (
       <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-emerald-950/40 border border-emerald-500/30 text-emerald-400 text-xs font-mono font-medium shadow-[0_0_12px_rgba(16,185,129,0.15)]">
         <span className="relative flex h-2 w-2">

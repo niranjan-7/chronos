@@ -50,7 +50,6 @@ export function WarRoomSocketProvider({ children }: { children: React.ReactNode 
 
     setConnectionStatus('RECONNECTING');
 
-    const connectStartTime = Date.now();
     const socket = io(`${socketUrl}/war-room`, {
       transports: ['websocket'],
       auth: { token },
@@ -62,10 +61,18 @@ export function WarRoomSocketProvider({ children }: { children: React.ReactNode 
 
     socketRef.current = socket;
 
+    // Round trip of a real ping the server acknowledges (the "latency" is not the time to connect).
+    const measureLatency = () => {
+      if (!socket.connected) return;
+      const start = performance.now();
+      socket.timeout(5000).emit('ping', (err: unknown) => {
+        if (!err) setLatencyMs(Math.max(1, Math.round(performance.now() - start)));
+      });
+    };
+
     socket.on('connect', () => {
-      const latency = Date.now() - connectStartTime;
-      setLatencyMs(Math.max(4, latency));
       setConnectionStatus('LIVE');
+      measureLatency();
     });
 
     socket.on('authenticated', () => {
@@ -102,42 +109,15 @@ export function WarRoomSocketProvider({ children }: { children: React.ReactNode 
       );
     });
 
-    // 2. SLA Warning Alert (80% resolution limit)
+    // 2. SLA Warning / 3. SLA Breach alerts. The counters themselves arrive in `metrics.updated` (the server
+    // is the single source of truth); adding +1/-1 here as well made the dashboard double count every SLA event.
     socket.on('sla.warning', (alert: SlaWarRoomAlert) => {
       addAlert(alert);
-      queryClient.setQueryData<LiveDashboardMetrics>(
-        ['liveDashboardMetrics', alert.ticketId ? activeTenant.id : activeTenant.id],
-        (old) => {
-          if (!old) return old;
-          return {
-            ...old,
-            summary: {
-              ...old.summary,
-              atRiskCount: (old.summary.atRiskCount || 0) + 1,
-            },
-          };
-        },
-      );
       queryClient.invalidateQueries({ queryKey: ['tickets', activeTenant.id] });
     });
 
-    // 3. SLA Breach Alert (100% resolution limit + escalation)
     socket.on('sla.breach', (alert: SlaWarRoomAlert) => {
       addAlert(alert);
-      queryClient.setQueryData<LiveDashboardMetrics>(
-        ['liveDashboardMetrics', activeTenant.id],
-        (old) => {
-          if (!old) return old;
-          return {
-            ...old,
-            summary: {
-              ...old.summary,
-              breachedCount: (old.summary.breachedCount || 0) + 1,
-              atRiskCount: Math.max(0, (old.summary.atRiskCount || 0) - 1),
-            },
-          };
-        },
-      );
       queryClient.invalidateQueries({ queryKey: ['tickets', activeTenant.id] });
     });
 
@@ -146,24 +126,18 @@ export function WarRoomSocketProvider({ children }: { children: React.ReactNode 
       addAssignment(assignment);
       queryClient.invalidateQueries({ queryKey: ['tickets', activeTenant.id] });
       queryClient.invalidateQueries({ queryKey: ['liveDashboardMetrics', activeTenant.id] });
+      queryClient.invalidateQueries({ queryKey: ['agentCapacity', activeTenant.id] });
     });
 
     socket.on('ticket.claimed', (assignment: TicketAssignmentEvent) => {
       addAssignment(assignment);
       queryClient.invalidateQueries({ queryKey: ['tickets', activeTenant.id] });
       queryClient.invalidateQueries({ queryKey: ['liveDashboardMetrics', activeTenant.id] });
+      queryClient.invalidateQueries({ queryKey: ['agentCapacity', activeTenant.id] });
     });
 
-    // Periodic ping to refresh latency pill measurement
-    const pingInterval = setInterval(() => {
-      if (socket.connected) {
-        const start = Date.now();
-        // Measure socket roundtrip
-        socket.emit('ping', () => {
-          setLatencyMs(Math.max(2, Date.now() - start));
-        });
-      }
-    }, 10000);
+    // Periodically refresh the latency pill with a real round trip
+    const pingInterval = setInterval(measureLatency, 10000);
 
     return () => {
       clearInterval(pingInterval);

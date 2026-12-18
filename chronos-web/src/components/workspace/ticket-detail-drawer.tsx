@@ -173,6 +173,7 @@ export function TicketDetailDrawer({
               targetBreachAt={ticket.targetBreachAt}
               remainingSlaMs={ticket.remainingSlaMs}
               isBreached={ticket.isBreached}
+              isWarningSent={ticket.isWarningSent}
             />
           </div>
 

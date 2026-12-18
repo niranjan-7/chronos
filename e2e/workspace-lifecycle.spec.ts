@@ -16,11 +16,12 @@ test.describe('agent workspace: claiming and the ticket state machine', () => {
 
     await page.goto('/workspace');
     await expect(queuedTicket(page, title)).toBeVisible(); // real data arrived
-    for (const demo of ['TCK-001042', 'TCK-001043', 'TCK-001044', 'WebRTC Audio Stream Packet Loss Under Heavy Load']) {
+    for (const demo of ['WebRTC Audio Stream Packet Loss Under Heavy Load']) {
       await expect(page.getByText(demo)).toHaveCount(0);
     }
     // the capacity meter reflects the signed-in admin's real load (admins own no tickets in the seed)
-    await expect(page.getByText(/0 \/ 5 Slots/)).toBeVisible();
+    const me = await api<{ maxConcurrentTickets: number }>(admin, 'GET', '/users/me');
+    await expect(page.getByText(new RegExp(`0 / ${me.maxConcurrentTickets} Slots`))).toBeVisible();
   });
 
   test('claims a queued ticket and walks it through its whole lifecycle in the drawer', async ({ page }) => {

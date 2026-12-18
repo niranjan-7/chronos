@@ -6,7 +6,7 @@ test.describe('multi-tenant context switcher', () => {
   test('signs in as the default persona and connects to the live feed', async ({ page }) => {
     await page.goto('/war-room');
     await expect(switcher(page, 'Acme Corp', 'Alex')).toBeVisible();
-    await expect(page.getByText('LIVE', { exact: true })).toBeVisible(); // authenticated Socket.IO handshake
+    await expect(page.getByRole('banner').getByText('LIVE', { exact: true })).toBeVisible(); // authenticated Socket.IO handshake
   });
 
   test('every API call carries a server-issued token for the active tenant, and switching changes it', async ({ page }) => {

@@ -27,12 +27,23 @@ export default function WorkspacePage() {
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [claimError, setClaimError] = useState<string | null>(null);
 
-  // real tickets only: no seeded demo data (it used to be fresh for 5s, so users saw fake tickets)
-  const { data: tickets = NO_TICKETS, isLoading: ticketsLoading } = useQuery<Ticket[]>({
-    queryKey: ['tickets', activeTenant.id],
-    queryFn: () => fetchTickets(),
+  // The server filters. Fetching "the tenant's tickets" returned only the 50 newest, so an agent's older tickets
+  // (and the capacity meter built from them) vanished as soon as newer tickets arrived.
+  const mineQuery = useQuery<Ticket[]>({
+    queryKey: ['tickets', activeTenant.id, 'mine', activePersona.id],
+    queryFn: () => fetchTickets({ assignedAgentId: activePersona.id, active: true, take: 100 }),
     enabled: !!token,
   });
+  const queueQuery = useQuery<Ticket[]>({
+    queryKey: ['tickets', activeTenant.id, 'queue'],
+    queryFn: () => fetchTickets({ status: 'OPEN', unassigned: true, take: 100 }),
+    enabled: !!token,
+  });
+  const ticketsLoading = mineQuery.isLoading || queueQuery.isLoading;
+  const refreshTickets = () => {
+    void queryClient.invalidateQueries({ queryKey: ['tickets', activeTenant.id] });
+    void queryClient.invalidateQueries({ queryKey: ['agentCapacity', activeTenant.id] });
+  };
 
   // Atomic Claim Mutation
   const claimMutation = useMutation({
@@ -43,10 +54,7 @@ export default function WorkspacePage() {
       }),
     onSuccess: (newTicket) => {
       setClaimError(null);
-      queryClient.setQueryData<Ticket[]>(['tickets', activeTenant.id], (old = []) => [
-        newTicket,
-        ...old.filter((t) => t.id !== newTicket.id),
-      ]);
+      refreshTickets();
       setSelectedTicket(newTicket);
     },
     onError: (err: unknown) => {
@@ -75,9 +83,7 @@ export default function WorkspacePage() {
       assignedAgentId?: string;
     }) => transitionTicket(id, newStatus, reason, assignedAgentId),
     onSuccess: (updated) => {
-      queryClient.setQueryData<Ticket[]>(['tickets', activeTenant.id], (old = []) =>
-        old.map((t) => (t.id === updated.id ? updated : t)),
-      );
+      refreshTickets();
       if (selectedTicket?.id === updated.id) {
         setSelectedTicket(updated);
       }
@@ -102,14 +108,11 @@ export default function WorkspacePage() {
     });
   };
 
-  const myTickets = tickets.filter(
-    (t) => t.assignedAgentId === activePersona.id && t.status !== 'CLOSED',
-  );
-  const unassignedTickets = tickets.filter((t) => !t.assignedAgentId && t.status === 'OPEN');
+  const myTickets = mineQuery.data ?? NO_TICKETS;
+  const unassignedTickets = queueQuery.data ?? NO_TICKETS;
 
-  const activeLoad = myTickets.filter((t) =>
-    ['ASSIGNED', 'IN_PROGRESS', 'ON_HOLD'].includes(t.status),
-  ).length;
+  // Same rule the server enforces for claiming: a ticket on hold frees its slot.
+  const activeLoad = myTickets.filter((t) => ['ASSIGNED', 'IN_PROGRESS'].includes(t.status)).length;
 
   const maxCapacity = activePersona.maxCapacity || 5;
   const agentStatus = activePersona.status || 'ONLINE';
@@ -336,6 +339,7 @@ export default function WorkspacePage() {
                         targetBreachAt={ticket.targetBreachAt}
                         remainingSlaMs={ticket.remainingSlaMs}
                         isBreached={ticket.isBreached}
+                        isWarningSent={ticket.isWarningSent}
                       />
                     </div>
                   ))}

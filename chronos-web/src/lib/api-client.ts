@@ -36,6 +36,15 @@ export async function fetchLiveDashboardMetrics(): Promise<LiveDashboardMetrics>
 }
 
 // Tickets & Routing APIs
+
+/**
+ * The API reports a ticket's SLA deadline as `resolutionDueAt` (computed from the tenant's SLA policy and business
+ * calendar). The UI reads `targetBreachAt`. Mapping it here means no screen has to guess a deadline itself.
+ */
+export function normalizeTicket(raw: Ticket): Ticket {
+  return { ...raw, targetBreachAt: raw.targetBreachAt ?? raw.resolutionDueAt ?? null };
+}
+
 export async function claimNextTicket(payload?: {
   agentId?: string;
   requiredSkills?: string[];
@@ -44,24 +53,34 @@ export async function claimNextTicket(payload?: {
   if (!data?.ticket) {
     throw new Error('No eligible tickets in queue for claiming.');
   }
-  return data.ticket;
+  return normalizeTicket(data.ticket);
 }
 
-export async function fetchTickets(params?: {
+export interface TicketQuery {
   status?: string;
   priority?: string;
-  limit?: number;
-}): Promise<Ticket[]> {
+  assignedAgentId?: string;
+  /** still being worked: OPEN, ASSIGNED, IN_PROGRESS or ON_HOLD */
+  active?: boolean;
+  /** only tickets nobody owns */
+  unassigned?: boolean;
+  /** page size (server caps it at 200) */
+  take?: number;
+}
+
+/**
+ * Filters are applied by the server. Without them the API returns only the 50 newest tickets of the tenant, so
+ * older assigned or queued tickets silently disappeared from the screen once newer ones arrived.
+ */
+export async function fetchTickets(params?: TicketQuery): Promise<Ticket[]> {
   const { data } = await apiClient.get<Ticket[] | { items: Ticket[]; total: number }>('/tickets', { params });
-  if (Array.isArray(data)) {
-    return data;
-  }
-  return data?.items || [];
+  const items = Array.isArray(data) ? data : data?.items || [];
+  return items.map(normalizeTicket);
 }
 
 export async function fetchTicketById(id: string): Promise<Ticket> {
   const { data } = await apiClient.get<Ticket>(`/tickets/${id}`);
-  return data;
+  return normalizeTicket(data);
 }
 
 export async function transitionTicket(
@@ -75,6 +94,18 @@ export async function transitionTicket(
     reason,
     assignedAgentId,
   });
+  return normalizeTicket(data);
+}
+
+export interface AgentCapacity {
+  onlineAgents: number;
+  totalSlots: number;
+  usedSlots: number;
+}
+
+/** Real concurrency capacity of the tenant's online agents (what routing enforces). */
+export async function fetchAgentCapacity(): Promise<AgentCapacity> {
+  const { data } = await apiClient.get<AgentCapacity>('/analytics/capacity');
   return data;
 }
 

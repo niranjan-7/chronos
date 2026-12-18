@@ -136,6 +136,45 @@ describe('Phase 10: Frontend Architecture, Tenant Context Switcher & Telemetry S
     });
   });
 
+  describe('Alert feed is scoped to the active tenant', () => {
+    const alert = (tenantId: string) =>
+      ({
+        type: 'BREACH',
+        tenantId,
+        ticketId: 'tck-1',
+        ticketNumber: 'TCK-000001',
+        priority: 'URGENT',
+        timestamp: new Date().toISOString(),
+      }) as unknown as SlaWarRoomAlert;
+
+    it('clears alerts, assignments and the unread count when switching to another tenant', async () => {
+      const acme = DEFAULT_TENANTS[0];
+      const stark = DEFAULT_TENANTS[1];
+      await useTenantStore.getState().switchTenantAndPersona(acme, acme.personas[0]);
+
+      useTelemetryStore.getState().addAlert(alert(acme.id));
+      useTelemetryStore.getState().addAssignment({ ticketId: 't', agentId: 'a' } as unknown as TicketAssignmentEvent);
+      expect(useTelemetryStore.getState().recentAlerts).toHaveLength(1);
+
+      await useTenantStore.getState().switchTenantAndPersona(stark, stark.personas[0]);
+
+      const feed = useTelemetryStore.getState();
+      expect(feed.recentAlerts).toHaveLength(0); // the header "BREACH DETECTED" badge must not show Acme's breach
+      expect(feed.recentAssignments).toHaveLength(0);
+      expect(feed.unreadAlertCount).toBe(0);
+    });
+
+    it('keeps the feed when only the persona changes inside the same tenant', async () => {
+      const acme = DEFAULT_TENANTS[0];
+      await useTenantStore.getState().switchTenantAndPersona(acme, acme.personas[0]);
+      useTelemetryStore.getState().addAlert(alert(acme.id));
+
+      await useTenantStore.getState().switchTenantAndPersona(acme, acme.personas[1]);
+
+      expect(useTelemetryStore.getState().recentAlerts).toHaveLength(1);
+    });
+  });
+
   describe('Real-Time Telemetry Store', () => {
     it('should update connection status and latency pill measurements', () => {
       const store = useTelemetryStore.getState();

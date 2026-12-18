@@ -3,7 +3,7 @@
 import React, { useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { useTenantStore } from '../../stores/tenant-store';
-import { fetchLiveDashboardMetrics, fetchTickets } from '../../lib/api-client';
+import { fetchAgentCapacity, fetchLiveDashboardMetrics, fetchTickets } from '../../lib/api-client';
 import { Card } from '../../components/ui/card';
 import { Badge } from '../../components/ui/badge';
 import { Button } from '../../components/ui/button';
@@ -44,10 +44,19 @@ export default function WarRoomPage() {
   });
 
   // 2. Active Tickets Grid for Millisecond Countdown Matrix (real tickets only)
+  // every ticket still being worked, filtered by the server (not just the 50 newest of any status)
   const { data: tickets = NO_TICKETS } = useQuery<Ticket[]>({
-    queryKey: ['tickets', activeTenant.id],
-    queryFn: () => fetchTickets(),
+    queryKey: ['tickets', activeTenant.id, 'active'],
+    queryFn: () => fetchTickets({ active: true, take: 100 }),
     enabled: !!token,
+  });
+
+  // real slots: what the online agents may hold in total, and what they hold now
+  const { data: capacity } = useQuery({
+    queryKey: ['agentCapacity', activeTenant.id],
+    queryFn: fetchAgentCapacity,
+    enabled: !!token,
+    refetchInterval: 15000,
   });
 
   // Handle SLA Breach callback from <SlaCountdownTimer />
@@ -227,10 +236,12 @@ export default function WarRoomPage() {
             <Users className="w-4 h-4 text-emerald-400" />
           </div>
           <div className="text-3xl font-extrabold text-emerald-300 font-mono tracking-tight">
-            {summary.assignedCount + summary.inProgressCount} / 25
+            {capacity ? `${capacity.usedSlots} / ${capacity.totalSlots}` : '- / -'}
           </div>
           <p className="text-[11px] text-emerald-400/80 font-mono mt-2">
-            Live concurrency load slots
+            {capacity
+              ? `${capacity.onlineAgents} online agent${capacity.onlineAgents === 1 ? '' : 's'} (slots in use / total)`
+              : 'Loading capacity...'}
           </p>
         </Card>
       </div>
@@ -327,6 +338,7 @@ export default function WarRoomPage() {
               targetBreachAt={ticket.targetBreachAt}
               remainingSlaMs={ticket.remainingSlaMs}
               isBreached={ticket.isBreached}
+              isWarningSent={ticket.isWarningSent}
               onBreachTriggered={handleBreachTriggered}
               className="mb-3"
             />

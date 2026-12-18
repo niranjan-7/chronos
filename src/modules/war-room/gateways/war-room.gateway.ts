@@ -3,6 +3,7 @@ import { AuthService } from '../../auth/auth.service';
 import {
   OnGatewayConnection,
   OnGatewayDisconnect,
+  SubscribeMessage,
   WebSocketGateway,
   WebSocketServer,
 } from '@nestjs/websockets';
@@ -100,6 +101,15 @@ export class WarRoomGateway implements OnGatewayConnection, OnGatewayDisconnect 
       });
       client.disconnect(true);
     }
+  }
+
+  /**
+   * Latency probe: the client emits `ping` with an acknowledgement callback and measures the round trip. Without a
+   * handler the callback never fired, so the connection pill never showed a real latency.
+   */
+  @SubscribeMessage('ping')
+  handlePing(): { pong: number } {
+    return { pong: Date.now() };
   }
 
   handleDisconnect(client: Socket): void {

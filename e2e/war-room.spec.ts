@@ -17,8 +17,8 @@ test.describe('war-room dashboard', () => {
     await expect(kpi(page, 'Active Open')).toHaveText(String(dash.summary.openCount));
     await expect(kpi(page, 'At-Risk (≥80%)')).toHaveText(String(dash.summary.atRiskCount));
     // the previous build shipped hard-coded demo numbers (16 open, 4 at risk, ...); none of it may leak through
-    await expect(page.getByText('TCK-001099')).toHaveCount(0);
-    await expect(page.getByText('TCK-001088')).toHaveCount(0);
+    // (ticket numbers are no marker any more: real tickets legitimately reach TCK-001xxx)
+    await expect(page.getByText('WebRTC Audio Stream Packet Loss Under Heavy Load')).toHaveCount(0);
   });
 
   test('Active Open increases live, without a page reload, when tickets are created elsewhere', async ({ page }) => {

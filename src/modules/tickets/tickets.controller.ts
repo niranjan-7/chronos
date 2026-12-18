@@ -123,15 +123,22 @@ export class TicketsController {
     @Query('status') status?: TicketStatus,
     @Query('priority') priority?: TicketPriority,
     @Query('assignedAgentId') assignedAgentId?: string,
+    @Query('active') active?: string,
+    @Query('unassigned') unassigned?: string,
     @Query('skip') skip?: string,
     @Query('take') take?: string,
   ) {
+    // bounded paging: garbage or huge values fall back to safe limits instead of reaching the database
+    const parsedSkip = Number.parseInt(skip ?? '', 10);
+    const parsedTake = Number.parseInt(take ?? '', 10);
     return this.ticketsService.getTickets({
       status,
       priority,
       assignedAgentId,
-      skip: skip ? parseInt(skip, 10) : undefined,
-      take: take ? parseInt(take, 10) : undefined,
+      active: active === 'true' ? true : undefined,
+      unassigned: unassigned === 'true' ? true : undefined,
+      skip: Number.isFinite(parsedSkip) && parsedSkip > 0 ? parsedSkip : undefined,
+      take: Number.isFinite(parsedTake) && parsedTake > 0 ? Math.min(parsedTake, 200) : undefined,
     });
   }
 

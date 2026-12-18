@@ -80,16 +80,13 @@ export class TicketsService {
       resolutionDueAt = new Date(now.getTime() + slaPolicy.resolutionTimeMinutes * 60 * 1000);
     }
 
-    // 2. Generate unique ticket number
-    const count = await this.ticketsRepository.count();
-    const ticketNumber = `TCK-${(count + 1).toString().padStart(6, '0')}`;
+    // 2. The ticket number is allocated inside the creation transaction (see the repository)
 
     // 3. Create ticket atomically with OutboxEvent & AuditLog (Dual-Write Prevention)
     const initialStatus = dto.status ?? (dto.assignedAgentId ? TicketStatus.ASSIGNED : TicketStatus.OPEN);
 
     const ticket = await this.ticketsRepository.createTicketWithOutbox({
       data: {
-        ticketNumber,
         title: dto.title,
         description: dto.description,
         status: initialStatus,
@@ -189,6 +186,8 @@ export class TicketsService {
     status?: TicketStatus;
     priority?: TicketPriority;
     assignedAgentId?: string;
+    active?: boolean;
+    unassigned?: boolean;
     skip?: number;
     take?: number;
   }) {

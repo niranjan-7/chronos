@@ -48,6 +48,11 @@ export class AnalyticsController {
     return this.metricsService.reconcileTenant(tenantId);
   }
 
+  @Get('capacity')
+  async getCapacity() {
+    return this.analyticsService.getAgentCapacity();
+  }
+
   @Get('overview')
   async getOverview() {
     return this.analyticsService.getTenantOverview();

@@ -80,7 +80,9 @@ export interface Ticket {
   requiredSkills: string[];
   isBreached: boolean;
   isWarningSent: boolean;
+  /** The server's SLA deadline (business-hours aware). The API calls it resolutionDueAt; see normalizeTicket. */
   targetBreachAt?: string | null;
+  resolutionDueAt?: string | null;
   targetResolutionAt?: string | null;
   remainingSlaMs?: number | null;
   createdAt: string;

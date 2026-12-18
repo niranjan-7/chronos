@@ -305,3 +305,18 @@ describe('WarRoomGateway (Real-Time Multi-Tenant Telemetry Gateway)', () => {
     });
   });
 });
+
+describe('WarRoomGateway latency ping', () => {
+  it('answers the client\'s ping with a timestamp so the UI can measure a real round trip', () => {
+    const gateway = new WarRoomGateway({ verify: jest.fn(), authenticate: jest.fn() } as any);
+    const before = Date.now();
+    const reply = gateway.handlePing();
+    expect(reply.pong).toBeGreaterThanOrEqual(before);
+    expect(reply.pong).toBeLessThanOrEqual(Date.now());
+  });
+
+  it('is registered as the `ping` message handler', () => {
+    // @SubscribeMessage('ping') stores the message name under the 'message' metadata key
+    expect(Reflect.getMetadata('message', WarRoomGateway.prototype.handlePing)).toBe('ping');
+  });
+});

@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { DEFAULT_TENANTS, fetchAccessToken } from '../lib/tokens';
 import { AgentStatus, Persona, Tenant, TenantContextState } from '../types/tenant';
 import { apiClient, updateApiClientContext } from '../lib/api-client';
+import { useTelemetryStore } from './telemetry-store';
 
 /**
  * Fetches a server-issued token. On failure the active context is left unchanged (switching without a
@@ -30,10 +31,13 @@ function errorMessage(err: unknown, fallback: string): string {
  */
 async function withServerStatus(persona: Persona): Promise<Persona> {
   try {
-    const { data } = await apiClient.get<{ status?: string }>('/users/me');
+    const { data } = await apiClient.get<{ status?: string; maxConcurrentTickets?: number }>('/users/me');
     const s = data?.status;
-    if (s === 'ONLINE' || s === 'BUSY' || s === 'OFFLINE') return { ...persona, status: s };
-    if (s === 'AWAY') return { ...persona, status: 'BUSY' }; // the UI has no AWAY state
+    // availability and the concurrency limit are real, server-side values (the persona list is demo metadata)
+    const live: Persona = { ...persona, maxCapacity: data?.maxConcurrentTickets ?? persona.maxCapacity };
+    if (s === 'ONLINE' || s === 'BUSY' || s === 'OFFLINE') return { ...live, status: s };
+    if (s === 'AWAY') return { ...live, status: 'BUSY' }; // the UI has no AWAY state
+    return live;
   } catch {
     /* keep the demo default */
   }
@@ -64,6 +68,7 @@ export const useTenantStore = create<TenantContextState>((set, get) => {
       }
       updateApiClientContext(tenant.id, token);
       const live = await withServerStatus(persona);
+      if (tenant.id !== get().activeTenant.id) useTelemetryStore.getState().resetFeed();
 
       set({
         activeTenant: tenant,
@@ -122,6 +127,7 @@ export const useTenantStore = create<TenantContextState>((set, get) => {
       }
       updateApiClientContext(tenant.id, token);
       const live = await withServerStatus(targetPersona);
+      if (tenant.id !== get().activeTenant.id) useTelemetryStore.getState().resetFeed();
 
       set({
         activeTenant: tenant,
